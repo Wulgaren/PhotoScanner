@@ -1,0 +1,271 @@
+"""Username extraction and persistable username→caption map.
+
+extract_username strips the extension and an optional leading NN- prefix,
+then isolates a handle via date, unix-timestamp, space, or media-token delimiters.
+Handles may start with a digit but must contain a letter. Returns None if
+isolation is unclear (IMG_1234, image0, no delimiter).
+"""
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+import re
+
+from photo_scanner.paths import USERNAME_CAPTIONS_PATH
+
+_GENERIC = frozenset({"img", "image", "dsc", "dscn", "photo", "pxl", "screenshot"})
+
+
+def extract_username(filename: str) -> str | None:
+    stem = Path(filename).stem
+    stem = re.sub(r"^\d+-", "", stem)
+
+    m = re.match(r"^(.+?)-((?:19|20)\d{6})(?:[_-]|$)", stem)
+    if m:
+        return _valid_username(m.group(1))
+
+    m = re.match(r"^(.+?)_((?:19|20)\d{6})_", stem)
+    if m:
+        return _valid_username(m.group(1))
+
+    # "demo.pic ClipDown.App_…" / "demo.pic 123456789_…"
+    m = re.match(r"^(\S+)\s+", stem)
+    if m:
+        return _valid_username(m.group(1))
+
+    # unix-ish timestamp: handle_1234567890_…
+    m = re.match(r"^(.+?)_(\d{10,})(?:_|$)", stem)
+    if m:
+        return _valid_username(m.group(1))
+
+    # twitter media token, optional _N frame suffix
+    m = re.match(r"^(.+)_([A-Za-z0-9]{10,})(?:_\d+)?$", stem)
+    if m and re.search(r"[A-Z]", m.group(2)) and re.search(r"[a-z]", m.group(2)):
+        return _valid_username(m.group(1))
+
+    return None
+
+
+def _valid_username(token: str) -> str | None:
+    if not token or token.lower() in _GENERIC:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.]*", token):
+        return None
+    if not re.search(r"[A-Za-z]", token):
+        return None
+    return token
+
+
+def is_learnable_caption(caption: str) -> bool:
+    if not caption or not caption.strip():
+        return False
+    if "Author:" in caption or "Source:" in caption:
+        return False
+    return True
+
+
+def normalize_caption(caption: str) -> str:
+    """Keep only the primary label; drop `;`-separated extras."""
+    return caption.split(";", 1)[0].strip()
+
+
+def pick_caption(captions: set[str]) -> str | None:
+    """Return one caption if unique, or the sole most-specific label.
+
+    More specific means a longer label that starts with a shorter one plus a
+    space (`coast` + `coast east` → `coast east`). Sibling labels
+    (`coast east` vs `coast north`) stay unresolved.
+    """
+    if not captions:
+        return None
+    if len(captions) == 1:
+        return next(iter(captions))
+    maxima = [
+        c
+        for c in captions
+        if not any(
+            other != c and (other == c or other.startswith(c + " "))
+            for other in captions
+        )
+    ]
+    if len(maxima) == 1:
+        return maxima[0]
+    return None
+
+
+def majority_caption(counts: Counter[str]) -> str | None:
+    """Most common caption when it strictly outnumbers all others combined."""
+    if not counts:
+        return None
+    top, top_n = counts.most_common(1)[0]
+    if top_n > sum(counts.values()) - top_n:
+        return top
+    return None
+
+
+def choose_caption(counts: Counter[str]) -> str | None:
+    """Prefer an overwhelming majority; else a unique most-specific label."""
+    return majority_caption(counts) or pick_caption(set(counts))
+
+
+def load_map(path: Path | None = None) -> dict[str, str]:
+    path = path or USERNAME_CAPTIONS_PATH
+    if not path.exists():
+        return {}
+    mapping: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        username, caption = line.split("=", 1)
+        username = username.strip()
+        if username:
+            mapping[username] = caption.strip()
+    return mapping
+
+
+def save_map(mapping: dict[str, str], path: Path | None = None) -> None:
+    path = path or USERNAME_CAPTIONS_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f"{username}={caption}" for username, caption in sorted(mapping.items())]
+    text = "\n".join(lines)
+    if text:
+        text += "\n"
+    path.write_text(text, encoding="utf-8")
+
+
+@dataclass
+class LearnResult:
+    mapping: dict[str, str]  # username -> caption (only unambiguous)
+    conflicts: dict[str, set[str]]  # username -> set of disagreeing captions
+    unmapped_usernames: set[str]  # usernames that appeared but had no learnable teacher
+
+
+def learn_from_teachers(
+    teachers: list[tuple[str, str]],
+    existing: dict[str, str] | None = None,
+) -> LearnResult:
+    existing = dict(existing) if existing else {}
+    seen: set[str] = set()
+    captions: dict[str, Counter[str]] = defaultdict(Counter)
+
+    for filename, caption in teachers:
+        username = extract_username(filename)
+        if username is None:
+            continue
+        seen.add(username)
+        if is_learnable_caption(caption):
+            primary = normalize_caption(caption)
+            if primary:
+                captions[username][primary] += 1
+
+    mapping = dict(existing)
+    conflicts: dict[str, set[str]] = {}
+    unmapped: set[str] = set()
+    for username in seen:
+        if username in existing:
+            continue
+        found = captions.get(username, Counter())
+        chosen = choose_caption(found)
+        if chosen is not None:
+            mapping[username] = chosen
+        elif found:
+            conflicts[username] = set(found)
+        else:
+            unmapped.add(username)
+    return LearnResult(mapping, conflicts, unmapped)
+
+
+def resolve_caption(username: str, mapping: dict[str, str]) -> str | None:
+    return mapping.get(username)
+
+
+if __name__ == "__main__":
+    import tempfile
+
+    assert extract_username("01-samplefeed-20260828_154043-1234567890.jpg") == "samplefeed"
+    assert extract_username("samplefeed_20260828_154043_abcdef12.jpg") == "samplefeed"
+    assert extract_username("DEMO_images_bXbXbXbXbXbXbXb.jpg") == "DEMO_images"
+    assert extract_username("samplebase_20260830_140144_7861bb47.jpg") == "samplebase"
+    assert extract_username("01-demo.pic-20260830_110002-123456789.jpg") == "demo.pic"
+    assert extract_username("demo.pic ClipDown.App_123456789_n.jpeg") == "demo.pic"
+    assert extract_username("demo.pic 123456789_1234567890123456_n.jpeg") == "demo.pic"
+    assert extract_username("10px.xx-20260829_211039-1234567890.jpg") == "10px.xx"
+    assert extract_username("10px.xx_1234567890_1234567890123456789_1234567890.jpg") == "10px.xx"
+    assert extract_username("01-8t8pic-20260817_142403-123456789.jpg") == "8t8pic"
+    assert extract_username("8t8pic_bXbXbXbXbXb_2.jpg") == "8t8pic"
+    assert extract_username("IMG_1234.jpg") is None
+    assert extract_username("image0.jpg") is None
+
+    assert is_learnable_caption("coast north")
+    assert not is_learnable_caption("")
+    assert not is_learnable_caption("   ")
+    assert not is_learnable_caption("Author: someone")
+    assert not is_learnable_caption("Source: twitter")
+    assert not is_learnable_caption("coast north Author: x")
+    assert is_learnable_caption("author: lowercase is learnable")
+
+    learned = learn_from_teachers(
+        [
+            ("01-samplefeed-20260828_154043-1234567890.jpg", "coast north"),
+            ("samplefeed_20260828_154043_abcdef12.jpg", "coast north"),
+            ("samplebase_20260830_140144_7861bb47.jpg", "Author: skip me"),
+            ("DEMO_images_bXbXbXbXbXbXbXb.jpg", "Source: skip me"),
+            ("IMG_1234.jpg", "coast north"),
+        ]
+    )
+    assert learned.mapping == {"samplefeed": "coast north"}
+    assert learned.conflicts == {}
+    assert learned.unmapped_usernames == {"samplebase", "DEMO_images"}
+
+    conflicted = learn_from_teachers(
+        [
+            ("samplefeed_20260828_154043_abcdef12.jpg", "coast north"),
+            ("samplefeed_20260829_154043_abcdef13.jpg", "coast south"),
+        ]
+    )
+    assert "samplefeed" not in conflicted.mapping
+    assert conflicted.conflicts["samplefeed"] == {"coast north", "coast south"}
+
+    assert normalize_caption("coast east; coast north") == "coast east"
+    assert pick_caption({"coast", "coast east"}) == "coast east"
+    assert pick_caption({"coast east", "coast north"}) is None
+
+    multi = learn_from_teachers(
+        [
+            ("examplefeed_20260828_154043_abcdef12.jpg", "coast"),
+            ("examplefeed_20260828_154043_abcdef13.jpg", "coast east"),
+            ("examplefeed_20260828_154043_abcdef14.jpg", "coast east; coast north"),
+            ("examplefeed_20260828_154043_abcdef15.jpg", "coast east; coast west"),
+            ("examplefeed_20260828_154043_abcdef16.jpg", "coast east; coast wst"),
+            ("examplefeed_20260828_154043_abcdef17.jpg", "coast east; coast south"),
+            ("examplefeed_20260828_154043_abcdef18.jpg", "coast west"),
+        ]
+    )
+    assert multi.mapping["examplefeed"] == "coast east"
+    assert "examplefeed" not in multi.conflicts
+
+    assert majority_caption(Counter({"coast east": 810, "coast": 2, "coast west": 1})) == "coast east"
+    assert majority_caption(Counter({"coast east": 2, "coast west": 2})) is None
+    assert choose_caption(Counter({"coast": 1, "coast east": 1})) == "coast east"
+
+    kept = learn_from_teachers(
+        [("samplefeed_20260828_154043_abcdef12.jpg", "coast south")],
+        existing={"samplefeed": "coast north"},
+    )
+    assert kept.mapping["samplefeed"] == "coast north"
+    assert "samplefeed" not in kept.conflicts
+
+    mapping = {"samplefeed": "coast north", "otheruser": "coast north"}
+    assert resolve_caption("samplefeed", mapping) == "coast north"
+    assert resolve_caption("Samplefeed", mapping) is None
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "username_captions.txt"
+        save_map({"otheruser": "coast north", "samplefeed": "a=b"}, path)
+        assert load_map(path) == {"samplefeed": "a=b", "otheruser": "coast north"}
+        path.write_text("# comment\n\nsamplefeed=coast north\n", encoding="utf-8")
+        assert load_map(path) == {"samplefeed": "coast north"}
+        assert load_map(Path(tmp) / "missing.txt") == {}
+
+    print("caption_map ok")
