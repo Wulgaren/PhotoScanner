@@ -1,10 +1,11 @@
 """Username extraction and persistable username→caption map.
 
 extract_username strips the extension and an optional leading NN- prefix,
-then isolates a handle via date, unix-timestamp, space, or media-token delimiters.
-An optional numeric post/status id between handle and date is skipped.
-Handles may start with a digit or underscore but must contain a letter. Returns
-None if isolation is unclear (IMG_1234, image0, no delimiter).
+then isolates a handle via date, unix-timestamp, Instagram CDN id runs,
+space, or media-token delimiters. An optional numeric post/status id between
+handle and date is skipped. Handles may start with a digit or underscore but
+must contain a letter. Returns None if isolation is unclear (IMG_1234,
+image0, no delimiter).
 """
 
 from collections import Counter, defaultdict
@@ -50,6 +51,13 @@ def extract_username(filename: str) -> str | None:
 
     # "demo.pic ClipDown.App_…" / "demo.pic 123456789_…"
     m = re.match(r"^(\S+)\s+", stem)
+    if m:
+        user = _valid_username(m.group(1))
+        if user:
+            return user
+
+    # Instagram CDN: handle_9dig_10+dig_…_n (short id is not part of the handle)
+    m = re.match(rf"^({_HANDLE})_(?:\d+_)+\d+(?:_n)?$", stem)
     if m:
         user = _valid_username(m.group(1))
         if user:
@@ -228,6 +236,39 @@ if __name__ == "__main__":
     assert extract_username("__sample___ 2025-01-06T132841-1.jpeg") == "__sample___"
     assert extract_username("IMG_1234.jpg") is None
     assert extract_username("image0.jpg") is None
+    assert extract_username("IMG_5799.JPG") is None
+    assert extract_username("1234567890123456789_1234567890123456789.jpg") is None
+    assert extract_username("1234567890123456789_1234567890123456789.jpg") is None
+    # Instagram CDN: user_<9dig>_<10+dig>_…_n — do not swallow the short id into the handle
+    assert (
+        extract_username("sampleone_123456789_12345678901234567_1234567890123456789_n.jpg")
+        == "sampleone"
+    )
+    assert (
+        extract_username("sampletwo_123456789_12345678901234567_1234567890123456789_n.jpg")
+        == "sampletwo"
+    )
+    assert (
+        extract_username("samplethree_123456789_12345678901234567_1234567890123456789_n.jpg")
+        == "samplethree"
+    )
+    assert (
+        extract_username("demo.photo_123456789_12345678901234567_1234567890123456789_n.jpg")
+        == "demo.photo"
+    )
+    assert (
+        extract_username("94_p.x_123456789_12345678901234567_1234567890123456789_n.jpg")
+        == "94_p.x"
+    )
+    assert (
+        extract_username("galleryline__123456789_12345678901234567_1234567890123456789_n.jpg")
+        == "galleryline_"
+    )
+    assert (
+        extract_username("examplefour_123456789_12345678901234567_1234567890123456789_n.jpg")
+        == "examplefour"
+    )
+    assert extract_username("coast_official_1234567890123456789.mp4") == "coast_official"
     assert extract_username("_demo.c-1234567890-20260911_031425.jpg") == "_demo.c"
     assert extract_username("gallery.log_-123456789-20260911_104556.jpg") == "gallery.log"
     assert extract_username("demoalbum-1234567890-20260906_145639.jpg") == "demoalbum"
