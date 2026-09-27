@@ -2,10 +2,10 @@
 
 extract_username strips the extension and an optional leading NN- prefix,
 then isolates a handle via date, unix-timestamp, Instagram CDN id runs,
-space, or media-token delimiters. An optional numeric post/status id between
-handle and date is skipped. Handles may start with a digit or underscore but
-must contain a letter. Returns None if isolation is unclear (IMG_1234,
-image0, no delimiter).
+space, media-token-before-date, ISO `__YYYY-MM-DDTHHMMSS…`, or media-token
+delimiters. An optional numeric post/status id between handle and date is
+skipped. Handles may start with a digit or underscore but must contain a
+letter. Returns None if isolation is unclear (IMG_1234, image0, no delimiter).
 """
 
 from collections import Counter, defaultdict
@@ -43,6 +43,16 @@ def extract_username(filename: str) -> str | None:
         if user:
             return user
 
+    # handle-mediaToken-YYYYMMDD(_HHMMSS…) — before underscore media-token split
+    m = re.match(
+        rf"^({_HANDLE})-([A-Za-z0-9]{{10,}})-((?:19|20)\d{{6}})(?:[_-]|$)",
+        stem,
+    )
+    if m and _is_media_token(m.group(2)):
+        user = _valid_username(m.group(1))
+        if user:
+            return user
+
     m = re.match(rf"^({_HANDLE})_((?:19|20)\d{{6}})_", stem)
     if m:
         user = _valid_username(m.group(1))
@@ -65,6 +75,16 @@ def extract_username(filename: str) -> str | None:
 
     # unix-ish timestamp: handle_1234567890_…
     m = re.match(rf"^({_HANDLE})_(\d{{10,}})(?:_|$)", stem)
+    if m:
+        user = _valid_username(m.group(1))
+        if user:
+            return user
+
+    # handle__2025-07-28T222453.000Z
+    m = re.match(
+        rf"^({_HANDLE})__+(?:19|20)\d{{2}}-\d{{2}}-\d{{2}}T\d{{6}}",
+        stem,
+    )
     if m:
         user = _valid_username(m.group(1))
         if user:
@@ -280,6 +300,8 @@ if __name__ == "__main__":
     assert extract_username("examplemagazine-1234567890-20260911_090009.mp4") == "examplemagazine"
     assert extract_username("samplefusion_bXbXb_bXbXbXb_7.jpg") == "samplefusion"
     assert extract_username("demoaccount__bXbXbXbXbXbXbXbX.mp4") == "demoaccount"
+    assert extract_username("demo_photos-bXbXbXbXbXb-20171030_144414.jpg") == "demo_photos"
+    assert extract_username("demo_photos__2025-07-28T222453.000Z.jpg") == "demo_photos"
 
     assert is_learnable_caption("coast north")
     assert not is_learnable_caption("")
