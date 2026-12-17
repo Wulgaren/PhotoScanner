@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import pickle
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Iterable, Optional
 
 import numpy as np
@@ -92,6 +93,46 @@ def record_flagged_batch(
         stored += 1
     _write_store(store)
     return stored
+
+
+def embedding_backbone() -> str:
+    """Backbone tag the saved preference model uses, else the default."""
+    from photo_scanner.feature_extractor import DEFAULT_BACKBONE, saved_backbone_from_model
+
+    return saved_backbone_from_model() or DEFAULT_BACKBONE
+
+
+def record_photo_features(
+    sources: dict[str, Path],
+    scores: dict[str, float],
+    *,
+    window: int | None,
+    batch_size: int = 32,
+) -> tuple[int, int]:
+    """Embed photos and store a vector per UUID for later training.
+
+    sources maps UUID -> readable image path. Used by the phone exporter and by
+    review_gui commit to keep a vector for photos that may be deleted later.
+    Returns (stored, embedded), where embedded counts distinct UUIDs that
+    produced a vector.
+    """
+    from photo_scanner.feature_extractor import FeatureExtractor
+    from photo_scanner.thumbs import EMBED_PREPROCESS
+
+    uuid_by_path = {str(path): uuid for uuid, path in sources.items()}
+    if not uuid_by_path:
+        return 0, 0
+    backbone = embedding_backbone()
+    extractor = FeatureExtractor(model_name=backbone)
+    features = extractor.extract_batch(list(uuid_by_path), batch_size=batch_size)
+    entries = [
+        (uuid_by_path[path], feature, scores.get(uuid_by_path[path], 0.0))
+        for path, feature in features.items()
+        if path in uuid_by_path
+    ]
+    stored = record_flagged_batch(entries, backbone, EMBED_PREPROCESS, window=window)
+    embedded = len({uuid for uuid, _, _ in entries})
+    return stored, embedded
 
 
 def flagged_for_backbone(backbone: str, preprocess: str) -> dict[str, FlaggedRecord]:

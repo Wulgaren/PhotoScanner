@@ -9,6 +9,8 @@ from pathlib import Path
 
 from rich.console import Console
 
+from learn_from_feedback import normalize_uuid
+
 console = Console()
 
 DEFAULT_LIBRARY = Path.home() / "Pictures" / "Photos Library.photoslibrary"
@@ -170,3 +172,42 @@ def iter_library_teachers(
         return [(filename or "", description) for filename, description in rows]
     finally:
         con.close()
+
+
+def load_captions(library: Path | None = None) -> dict[str, str]:
+    """UUID -> non-empty Photos description. Empty when the library DB is unreadable."""
+    lib = library
+    if lib is None:
+        lib = DEFAULT_LIBRARY if DEFAULT_LIBRARY.exists() else None
+    if lib is None:
+        return {}
+    db_path = lib / "database" / "Photos.sqlite"
+    if not db_path.exists():
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            rows = conn.execute(
+                """
+                SELECT a.ZUUID, d.ZLONGDESCRIPTION
+                FROM ZASSET a
+                JOIN ZADDITIONALASSETATTRIBUTES aaa
+                  ON aaa.Z_PK = a.ZADDITIONALATTRIBUTES
+                JOIN ZASSETDESCRIPTION d
+                  ON d.Z_PK = aaa.ZASSETDESCRIPTION
+                WHERE d.ZLONGDESCRIPTION IS NOT NULL
+                  AND trim(d.ZLONGDESCRIPTION) != ''
+                """
+            )
+            captions: dict[str, str] = {}
+            for uuid, description in rows:
+                key = normalize_uuid(uuid)
+                text = (description or "").strip()
+                if key and text:
+                    captions[key] = text
+            return captions
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        console.print(f"[yellow]Photos captions unreadable ({exc}); captions skipped[/yellow]")
+        return {}

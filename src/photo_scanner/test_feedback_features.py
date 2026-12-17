@@ -41,6 +41,33 @@ def test_newest_write_wins(store):
     assert loaded["score"] == pytest.approx(0.8)
 
 
+def test_record_photo_features_stores_only_embedded_ids(store, tmp_path, monkeypatch):
+    sources = {f"UUID-{i}": tmp_path / f"{i}.jpg" for i in range(1, 4)}
+
+    class FakeExtractor:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def extract_batch(self, paths, batch_size=32):
+            return {
+                str(path): np.ones(768, dtype=np.float32)
+                for path in paths
+                if not str(path).endswith("3.jpg")
+            }
+
+    monkeypatch.setattr(
+        "photo_scanner.feature_extractor.FeatureExtractor", FakeExtractor
+    )
+
+    stored, embedded = ff.record_photo_features(
+        sources, {"UUID-1": 0.2}, window=None, batch_size=8
+    )
+    assert (stored, embedded) == (2, 2)
+    loaded = next(iter(store.load_flagged_features().values()))
+    assert set(loaded) == {"UUID-1", "UUID-2"}
+    assert all("window" not in rec for rec in loaded.values())
+
+
 def test_corrupt_store_is_ignored(store, tmp_path):
     (tmp_path / "flagged_features.pkl").write_bytes(b"not-a-pickle")
     assert store.load_flagged_features() == {}

@@ -30,6 +30,7 @@ COMMON_HELP = {
     "train": "Learn taste from favorited photos before a cutoff date.",
     "scan": "Score newer photos and write deletion suggestions.",
     "review": "Open the browser UI to keep or cull suggestions.",
+    "next_window": "Export the next phone review window and push the site.",
     "learn": "Turn album rescues and leftover deletes into training examples.",
     "move": "Move low-scoring photos or a saved UUID list into the Photos “To Delete” album.",
     "captions": "Fill empty captions in a smart album from learned usernames.",
@@ -39,11 +40,12 @@ COMMON_HELP = {
     "finetune": "Advanced: fine-tune the CLIP backbone itself on your photos.",
 }
 
-MENU_ORDER = ("train", "scan", "review", "learn", "move", "captions", "wallpaper", "twitter", "summarize", "finetune")
+MENU_ORDER = ("train", "scan", "review", "next_window", "learn", "move", "captions", "wallpaper", "twitter", "summarize", "finetune")
 MENU_LABELS = {
     "train": "Train",
     "scan": "Scan",
     "review": "Review (browser)",
+    "next_window": "Publish next review window",
     "learn": "Learn from feedback",
     "move": "Move to “To Delete” album",
     "captions": "Add captions",
@@ -57,6 +59,7 @@ SCRIPTS = {
     "train": "train_model.py",
     "scan": "scan_photos.py",
     "review": "review_gui.py",
+    "next_window": "export_review_site.py",
     "learn": "learn_from_feedback.py",
     "move": "move_to_album.py",
     "captions": "add_captions.py",
@@ -260,32 +263,43 @@ def collect_scan(state: dict) -> list[str]:
 
 
 def collect_review(state: dict) -> list[str]:
-    mode = Prompt.ask(
-        "Mode",
-        choices=["flat", "grouped"],
-        default=last(state, "review", "mode", "flat"),
-    )
     threshold = ask_optional_float("Starting score threshold", last(state, "review", "threshold", None))
-    args: dict[str, Any] = {"mode": mode, "threshold": threshold}
-    extra = ["--mode", mode]
+    args: dict[str, Any] = {"threshold": threshold}
+    extra: list[str] = []
     if threshold is not None:
         extra += ["--threshold", str(threshold)]
     if more_options():
         results = ask_optional_path("Scan results JSON", last(state, "review", "results", None))
-        page_size = ask_int("Page size (flat)", last(state, "review", "page_size", 3))
+        page_size = ask_int("Page size", last(state, "review", "page_size", 1000))
         port = ask_int("Port", last(state, "review", "port", 8765))
         no_open = Confirm.ask("Skip opening the browser?", default=bool(last(state, "review", "no_open", False)))
-        args.update(results=results, page_size=page_size, port=port, no_open=no_open)
+        skip_captions = Prompt.ask(
+            "Skip captions (comma list, blank for none)",
+            default=last(state, "review", "skip_captions", ""),
+        )
+        args.update(
+            results=results,
+            page_size=page_size,
+            port=port,
+            no_open=no_open,
+            skip_captions=skip_captions,
+        )
         if results:
             extra += ["--results", results]
-        if page_size != 3:
+        if page_size != 1000:
             extra += ["--page-size", str(page_size)]
         if port != 8765:
             extra += ["--port", str(port)]
         if no_open:
             extra.append("--no-open")
+        if skip_captions:
+            extra += ["--skip-captions", skip_captions]
     put(state, "review", **args)
     return extra
+
+
+def collect_next_window(state: dict) -> list[str]:
+    return ["--next-window", "--push", "--squash-history"]
 
 
 def collect_learn(state: dict) -> list[str]:
@@ -441,6 +455,7 @@ COLLECT: dict[str, Callable[[dict], list[str]]] = {
     "train": collect_train,
     "scan": collect_scan,
     "review": collect_review,
+    "next_window": collect_next_window,
     "learn": collect_learn,
     "move": collect_move,
     "captions": collect_captions,

@@ -15,7 +15,7 @@ import hashlib
 import json
 import sqlite3
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from math import ceil
 from pathlib import Path
 from typing import Any
@@ -24,12 +24,16 @@ from PIL import Image
 from rich.console import Console
 
 from learn_from_feedback import normalize_uuid
+from photo_scanner.feedback_features import embedding_backbone
 from photo_scanner.paths import REPO_ROOT
-from review_gui import (
+from photo_scanner.photos_captions import load_captions
+from photo_scanner.review_photos import (
     best_photo_index,
+    chronological_photos,
     default_photos_library,
     load_latest_results_path,
     load_photos_library_uuids,
+    parse_datetime,
     photo_key,
     resolve_readable_image,
 )
@@ -97,70 +101,8 @@ def load_hidden_uuids(library: Path | None = None) -> set[str] | None:
         return None
 
 
-def load_captions(library: Path | None = None) -> dict[str, str]:
-    """UUID -> non-empty Photos description. Empty when the library DB is unreadable."""
-    lib = library or default_photos_library()
-    if lib is None:
-        return {}
-    db_path = lib / "database" / "Photos.sqlite"
-    if not db_path.exists():
-        return {}
-    try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            rows = conn.execute(
-                """
-                SELECT a.ZUUID, d.ZLONGDESCRIPTION
-                FROM ZASSET a
-                JOIN ZADDITIONALASSETATTRIBUTES aaa
-                  ON aaa.Z_PK = a.ZADDITIONALATTRIBUTES
-                JOIN ZASSETDESCRIPTION d
-                  ON d.Z_PK = aaa.ZASSETDESCRIPTION
-                WHERE d.ZLONGDESCRIPTION IS NOT NULL
-                  AND trim(d.ZLONGDESCRIPTION) != ''
-                """
-            )
-            captions: dict[str, str] = {}
-            for uuid, description in rows:
-                key = normalize_uuid(uuid)
-                text = (description or "").strip()
-                if key and text:
-                    captions[key] = text
-            return captions
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        console.print(f"[yellow]Photos captions unreadable ({exc}); captions skipped[/yellow]")
-        return {}
-
-
 def photo_id(photo: dict) -> str:
     return normalize_uuid(photo.get("uuid"))
-
-
-def parse_datetime(value: Any) -> datetime | None:
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
-
-
-def chronological_photos(photos: list[dict]) -> list[dict]:
-    """Dated photos oldest first, with ties ordered by score."""
-    rows: list[tuple[datetime, float, dict]] = []
-    for photo in photos:
-        when = parse_datetime(photo.get("date"))
-        if when is None:
-            continue
-        score = photo.get("score")
-        rows.append((when, float(score) if score is not None else 0.0, photo))
-    rows.sort(key=lambda row: (row[0], row[1]))
-    return [photo for _, _, photo in rows]
 
 
 def window_start_index(
@@ -300,6 +242,36 @@ def should_premark(score: Any, threshold: float) -> bool:
     return score is not None and float(score) < threshold
 
 
+def site_item(
+    photo: dict,
+    series: dict[int, list[dict]],
+    captions: dict[str, str],
+    *,
+    thumb: str,
+    default_delete: bool,
+) -> dict:
+    """Build the phone-site item dict for one photo.
+
+    Pure: the caller supplies the thumb path and pre-mark decision, so the same
+    shape is used by the phone exporter and the local review server.
+    """
+    item_id = photo_id(photo)
+    score = photo.get("score")
+    item = {
+        "id": item_id,
+        "uuid": item_id,
+        "score": round(float(score), 6) if score is not None else None,
+        "date": photo.get("date"),
+        "thumb": thumb,
+        "is_best": is_best_in_series(photo, series),
+        "default_delete": default_delete,
+    }
+    caption = captions.get(item_id)
+    if caption:
+        item["caption"] = caption
+    return item
+
+
 def build_item(
     photo: dict,
     series: dict[int, list[dict]],
@@ -311,27 +283,13 @@ def build_item(
     thumb_name = site_thumb_name(item_id)
     if not ensure_site_thumb(photo, thumbs_dir / thumb_name):
         return None
-    score = photo.get("score")
-    item = {
-        "id": item_id,
-        "uuid": item_id,
-        "score": round(float(score), 6) if score is not None else None,
-        "date": photo.get("date"),
-        "thumb": f"thumbs/{thumb_name}",
-        "is_best": is_best_in_series(photo, series),
-        "default_delete": should_premark(score, threshold),
-    }
-    caption = captions.get(item_id)
-    if caption:
-        item["caption"] = caption
-    return item
-
-
-def embedding_backbone() -> str:
-    """Backbone tag the saved preference model uses, else the default."""
-    from photo_scanner.feature_extractor import DEFAULT_BACKBONE, saved_backbone_from_model
-
-    return saved_backbone_from_model() or DEFAULT_BACKBONE
+    return site_item(
+        photo,
+        series,
+        captions,
+        thumb=f"thumbs/{thumb_name}",
+        default_delete=should_premark(photo.get("score"), threshold),
+    )
 
 
 def capture_features(
@@ -347,16 +305,14 @@ def capture_features(
     A photo you delete later leaves Photos, but the vector stays usable.
     Returns (stored, missing).
     """
-    from photo_scanner.feedback_features import record_flagged_batch
-    from photo_scanner.feature_extractor import FeatureExtractor
-    from photo_scanner.thumbs import EMBED_PREPROCESS
+    from photo_scanner.feedback_features import record_photo_features
 
-    backbone = embedding_backbone()
-    console.print(f"[dim]Embedding window {window_index} with {backbone}...[/dim]")
-    extractor = FeatureExtractor(model_name=backbone)
+    console.print(
+        f"[dim]Embedding window {window_index} with {embedding_backbone()}...[/dim]"
+    )
 
-    uuid_by_path: dict[str, str] = {}
-    score_by_uuid: dict[str, float] = {}
+    sources: dict[str, Path] = {}
+    scores: dict[str, float] = {}
     resolvable = 0
     for photo in photos:
         item_id = photo_id(photo)
@@ -369,22 +325,16 @@ def capture_features(
             src = thumb if thumb.is_file() else None
         if src is None:
             continue
-        uuid_by_path[str(src)] = item_id
+        sources[item_id] = src
         score = photo.get("score")
-        score_by_uuid[item_id] = float(score) if score is not None else 0.0
+        scores[item_id] = float(score) if score is not None else 0.0
 
-    features = extractor.extract_batch(list(uuid_by_path), batch_size=batch_size)
-    entries = [
-        (uuid_by_path[path], feature, score_by_uuid[uuid_by_path[path]])
-        for path, feature in features.items()
-        if path in uuid_by_path
-    ]
-    stored = record_flagged_batch(
-        entries, backbone, EMBED_PREPROCESS, window=window_index
+    stored, embedded = record_photo_features(
+        sources, scores, window=window_index, batch_size=batch_size
     )
     # A photo with no readable source, or one whose vector already existed, is
     # not a failure; report only the photos that produced no vector at all.
-    missing = resolvable - len({uuid for uuid, _, _ in entries})
+    missing = resolvable - embedded
     return stored, max(missing, 0)
 
 

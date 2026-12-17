@@ -93,23 +93,21 @@ Roughly 10–30 min/epoch on Apple Silicon for 20–40k images. The script regis
 
 ```bash
 python src/review_gui.py
-python src/review_gui.py --mode flat --threshold 0.5 --page-size 3
-python src/review_gui.py --mode grouped --threshold 0.5
+python src/review_gui.py --threshold 0.5 --skip-captions "coast, blue sky"
 python src/review_gui.py --results output/scan_results_YYYYMMDD_HHMMSS.json --port 8765 --no-open
 ```
 
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--results` | latest `output/scan_results_*.json` | Scan JSON |
-| `--mode` | `flat` | `flat` (paginated list) or `grouped` (one series) |
-| `--threshold` | **auto** | Starting score threshold (default: Train's auto-calibrated value, else 0.5) |
-| `--page-size` | `3` | Photos per page in flat mode |
+| `--threshold` | **auto** | Score threshold (default: Train's auto-calibrated value, else 0.5) |
+| `--page-size` | `1000` | Photos per group |
+| `--skip-captions` | none | Comma list of caption tags. A photo is skipped when a `;`-separated tag in its Photos caption equals a term or starts with the term plus a space, so `coast` skips `coast north` but `ar` does not skip `old car` |
+| `--site-dir` | `../interactivephotoreview` | Phone review site folder (read-only) |
 | `--port` | `8765` | Local server port |
 | `--no-open` | off | Do not auto-open the browser |
 
-Keys: `←` `→` focus · `Space` toggle delete/keep · `1`–`9` jump+toggle · `Enter` commit · `s`/`d` all keep/delete · `u` undo · **Done** finish early.
-
-Progress: `output/review_session.json`. Finish writes `confirmed_delete_*.txt` and can add UUIDs to the Photos “To Delete” album.
+It shows the phone review site's own UI (`index.html`, `app.css`, `app.js` read from the site folder, never written) over photos scored below the threshold, oldest first, one group of `--page-size` at a time. Always skipped: photos already in the To Delete history or rescued, and photos dated before the end of the phone site's last window (from its `data.json`). Photos below threshold − 0.1 that are not the best of their series start marked (the AI on/off button turns these off). Keys are the phone site's (see `../interactivephotoreview/README.md`) plus `o` to open the focused or previewed photo in Photos. Save (button or `Shift+S`) asks for confirmation, then stores embeddings for photos that have none, adds the marked photos up to the furthest one you tapped to the Photos “To Delete” album, records the unmarked ones as kept (training positives), and loads the next group. Deleting from the album later trains Train through Learn, same as the phone site.
 
 ## Phone review site (static)
 
@@ -326,14 +324,6 @@ python src/interactive_review.py --results path/to/scan_results.json
 ```
 
 Commands: `v` view all · `v #` view one · `f` Finder · `k #` keep only # · `d #` delete those · `da` delete all in series · `y` confirm · `n` keep all · `s` skip · `q` quit.
-
-Finish a web-review session without the UI:
-
-```bash
-python src/export_review_session.py
-python src/export_review_session.py --dry-run
-python src/export_review_session.py --no-album
-```
 
 ## Layout
 
