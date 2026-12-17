@@ -14,6 +14,7 @@ hard negatives (same population the scanner ranks), rescues stay positives.
 
 from __future__ import annotations
 
+import math
 import pickle
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +25,11 @@ import numpy as np
 from photo_scanner.paths import CACHE_DIR
 
 FLAGGED_FEATURES_FILE = CACHE_DIR / "flagged_features.pkl"
+
+CAPTION_MIN_EXAMPLES = 20
+CAPTION_SMOOTHING = 5.0
+CAPTION_SHIFT_PER_LOG_ODDS = 0.1
+CAPTION_MAX_SHIFT = 0.2
 
 # uuid -> record dict
 FlaggedRecord = dict
@@ -62,11 +68,13 @@ def record_flagged_batch(
     backbone: str,
     preprocess: str,
     window: Optional[int] = None,
+    captions: Optional[dict[str, str]] = None,
 ) -> int:
     """Append flagged-photo features for the current backbone.
 
     entries: (uuid, feature_vector, score). Newest write per uuid wins.
     window: review window the photo was shown in, kept for dataset building.
+    captions: uuid -> caption text; stale captions carry forward on rewrite.
     Returns the number of records stored.
     """
     entries = list(entries)
@@ -87,6 +95,17 @@ def record_flagged_batch(
             "score": float(score),
             "when": now,
         }
+        caption = None
+        if captions:
+            raw = captions.get(uuid)
+            if raw is not None:
+                trimmed = str(raw).strip()
+                if trimmed:
+                    caption = trimmed
+        if caption is None and existing is not None and "caption" in existing:
+            caption = existing["caption"]
+        if caption is not None:
+            record["caption"] = caption
         if window is not None:
             record["window"] = int(window)
         slot[uuid] = record
@@ -108,6 +127,7 @@ def record_photo_features(
     *,
     window: int | None,
     batch_size: int = 32,
+    captions: dict[str, str] | None = None,
 ) -> tuple[int, int]:
     """Embed photos and store a vector per UUID for later training.
 
@@ -130,7 +150,9 @@ def record_photo_features(
         for path, feature in features.items()
         if path in uuid_by_path
     ]
-    stored = record_flagged_batch(entries, backbone, EMBED_PREPROCESS, window=window)
+    stored = record_flagged_batch(
+        entries, backbone, EMBED_PREPROCESS, window=window, captions=captions
+    )
     embedded = len({uuid for uuid, _, _ in entries})
     return stored, embedded
 
@@ -138,6 +160,97 @@ def record_photo_features(
 def flagged_for_backbone(backbone: str, preprocess: str) -> dict[str, FlaggedRecord]:
     """Records usable with the given backbone/preprocess (others ignored)."""
     return load_flagged_features().get(store_key(backbone, preprocess), {})
+
+
+def caption_tags(caption: Optional[str]) -> list[str]:
+    """Split a caption on ';' into unique, lowercased, whitespace-collapsed tags."""
+    if not caption:
+        return []
+    tags: list[str] = []
+    seen: set[str] = set()
+    for part in str(caption).split(";"):
+        tag = " ".join(part.lower().split())
+        if not tag or tag in seen:
+            continue
+        seen.add(tag)
+        tags.append(tag)
+    return tags
+
+
+def learn_caption_offsets(
+    records: dict[str, FlaggedRecord],
+    kept_uuids: Iterable[str],
+    deleted_uuids: Iterable[str],
+) -> dict[str, float]:
+    """Learn per-caption-tag threshold offsets from labeled flagged records.
+
+    Positive offset means the tag was deleted more than the baseline (raise
+    the threshold); negative means it was rescued more than the baseline.
+    """
+    from learn_from_feedback import normalize_uuid
+
+    kept = {normalize_uuid(uuid) for uuid in kept_uuids}
+    deleted = {normalize_uuid(uuid) for uuid in deleted_uuids}
+    kept.discard("")
+    deleted.discard("")
+    tag_kept: dict[str, int] = {}
+    tag_deleted: dict[str, int] = {}
+    total_kept = 0
+    total_deleted = 0
+    for raw_uuid, record in records.items():
+        uuid = normalize_uuid(raw_uuid)
+        if not uuid:
+            continue
+        caption = record.get("caption") if isinstance(record, dict) else None
+        if not caption:
+            continue
+        if uuid in kept:
+            bucket = tag_kept
+            total_kept += 1
+        elif uuid in deleted:
+            bucket = tag_deleted
+            total_deleted += 1
+        else:
+            continue
+        for tag in caption_tags(caption):
+            bucket[tag] = bucket.get(tag, 0) + 1
+    if total_kept + total_deleted == 0:
+        return {}
+    base_p = (total_deleted + CAPTION_SMOOTHING) / (
+        total_kept + total_deleted + 2 * CAPTION_SMOOTHING
+    )
+    base_logit = math.log(base_p / (1 - base_p))
+    offsets: dict[str, float] = {}
+    for tag in set(tag_kept) | set(tag_deleted):
+        tag_k = tag_kept.get(tag, 0)
+        tag_d = tag_deleted.get(tag, 0)
+        if tag_k + tag_d < CAPTION_MIN_EXAMPLES:
+            continue
+        tag_p = (tag_d + CAPTION_SMOOTHING * base_p) / (
+            tag_k + tag_d + CAPTION_SMOOTHING
+        )
+        tag_logit = math.log(tag_p / (1 - tag_p))
+        offset = CAPTION_SHIFT_PER_LOG_ODDS * (tag_logit - base_logit)
+        offsets[tag] = max(-CAPTION_MAX_SHIFT, min(CAPTION_MAX_SHIFT, offset))
+    return offsets
+
+
+def caption_threshold_delta(caption: Optional[str], offsets: dict[str, float]) -> float:
+    """Sum learned offsets for a caption's tags, clamped to the max shift."""
+    if not caption or not offsets:
+        return 0.0
+    delta = sum(offsets.get(tag, 0.0) for tag in caption_tags(caption))
+    return max(-CAPTION_MAX_SHIFT, min(CAPTION_MAX_SHIFT, delta))
+
+
+def effective_threshold(
+    threshold: float,
+    caption: Optional[str],
+    offsets: dict[str, float],
+) -> float:
+    """Apply a caption's learned threshold delta to the base threshold."""
+    value = float(threshold) + caption_threshold_delta(caption, offsets)
+    return min(1.0, max(0.0, value))
 
 
 def calibrate_threshold(

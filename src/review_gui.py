@@ -42,6 +42,7 @@ from learn_from_feedback import (
     record_review_kept,
 )
 from photo_scanner.feedback_features import (
+    effective_threshold,
     embedding_backbone,
     flagged_for_backbone,
     record_photo_features,
@@ -91,6 +92,23 @@ def caption_matches(caption: str, terms: list[str]) -> bool:
             if tag == term or tag.startswith(term + " "):
                 return True
     return False
+
+
+def score_below_threshold(
+    photo: dict,
+    threshold: float,
+    captions: dict[str, str],
+    caption_offsets: dict[str, float] | None = None,
+) -> bool:
+    """True when the photo's score is below its caption-adjusted threshold."""
+    score = photo.get("score")
+    if score is None:
+        return False
+    uid = normalize_uuid(photo.get("uuid"))
+    effective = effective_threshold(
+        threshold, captions.get(uid), caption_offsets or {}
+    )
+    return float(score) < effective
 
 
 def build_skip_keys(
@@ -228,7 +246,7 @@ def open_in_photos(uuid: str) -> bool:
         return False
 
 
-def embed_missing(photos: list[dict]) -> None:
+def embed_missing(photos: list[dict], captions: dict[str, str] | None = None) -> None:
     """Store a feature vector for committed photos that lack one.
 
     Only missing UUIDs are embedded, so existing vectors (which may carry the
@@ -261,7 +279,9 @@ def embed_missing(photos: list[dict]) -> None:
         return
     embedded = 0
     if sources:
-        _, embedded = record_photo_features(sources, scores, window=None)
+        _, embedded = record_photo_features(
+            sources, scores, window=None, captions=captions
+        )
     console.print(
         f"[dim]Embedded {embedded}/{missing} new photos "
         f"({no_source} with no image)[/dim]"
@@ -295,6 +315,7 @@ class LocalReview:
         threshold: float,
         page_size: int,
         captions: dict[str, str],
+        caption_offsets: dict[str, float] | None = None,
         results_path: Path,
         scan_date: str,
     ):
@@ -303,6 +324,7 @@ class LocalReview:
         self.threshold = threshold
         self.page_size = max(1, int(page_size))
         self.captions = captions
+        self.caption_offsets = caption_offsets or {}
         self.results_path = results_path
         self.scan_date = scan_date
         self._lock = threading.Lock()
@@ -343,11 +365,14 @@ class LocalReview:
             photos = []
             for photo in window_photos:
                 uid = normalize_uuid(photo.get("uuid"))
-                score = photo.get("score")
                 premark = (
                     not is_soft_protected(photo, self.series)
-                    and score is not None
-                    and float(score) < self.threshold - PREMARK_MARGIN
+                    and score_below_threshold(
+                        photo,
+                        self.threshold - PREMARK_MARGIN,
+                        self.captions,
+                        self.caption_offsets,
+                    )
                 )
                 photos.append(
                     site_item(
@@ -414,7 +439,7 @@ class LocalReview:
             reviewed = [
                 p for p in window if normalize_uuid(p.get("uuid")) in reviewed_set
             ]
-            embed_missing(reviewed)
+            embed_missing(reviewed, self.captions)
 
             delete_uuids = [
                 normalize_uuid(p.get("uuid"))
@@ -669,6 +694,9 @@ def main() -> None:
     photos = eligible_photos(results)
     terms = parse_skip_terms(args.skip_captions)
     captions = load_captions()
+    from photo_scanner.feature_extractor import caption_offsets_from_model
+
+    caption_offsets = caption_offsets_from_model()
 
     history = load_feedback_history()
     decided_uuids = normalize_uuid_set(history.get("added_to_album") or {})
@@ -678,7 +706,7 @@ def main() -> None:
     below = [
         photo
         for photo in photos
-        if photo.get("score") is not None and float(photo["score"]) < threshold
+        if score_below_threshold(photo, threshold, captions, caption_offsets)
     ]
     skip = build_skip_keys(
         below,
@@ -708,6 +736,7 @@ def main() -> None:
         threshold=threshold,
         page_size=args.page_size,
         captions=captions,
+        caption_offsets=caption_offsets,
         results_path=results_path,
         scan_date=str(results.get("scan_date") or "unknown"),
     )

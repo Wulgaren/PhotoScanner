@@ -24,7 +24,7 @@ from PIL import Image
 from rich.console import Console
 
 from learn_from_feedback import normalize_uuid
-from photo_scanner.feedback_features import embedding_backbone
+from photo_scanner.feedback_features import effective_threshold, embedding_backbone
 from photo_scanner.paths import REPO_ROOT
 from photo_scanner.photos_captions import load_captions
 from photo_scanner.review_photos import (
@@ -278,17 +278,21 @@ def build_item(
     threshold: float,
     thumbs_dir: Path,
     captions: dict[str, str],
+    caption_offsets: dict[str, float] | None = None,
 ) -> dict | None:
     item_id = photo_id(photo)
     thumb_name = site_thumb_name(item_id)
     if not ensure_site_thumb(photo, thumbs_dir / thumb_name):
         return None
+    effective = effective_threshold(
+        threshold, captions.get(item_id), caption_offsets or {}
+    )
     return site_item(
         photo,
         series,
         captions,
         thumb=f"thumbs/{thumb_name}",
-        default_delete=should_premark(photo.get("score"), threshold),
+        default_delete=should_premark(photo.get("score"), effective),
     )
 
 
@@ -298,6 +302,7 @@ def capture_features(
     thumbs_dir: Path,
     *,
     batch_size: int = 32,
+    captions: dict[str, str] | None = None,
 ) -> tuple[int, int]:
     """Embed every photo in a window and store the vector by UUID.
 
@@ -330,7 +335,11 @@ def capture_features(
         scores[item_id] = float(score) if score is not None else 0.0
 
     stored, embedded = record_photo_features(
-        sources, scores, window=window_index, batch_size=batch_size
+        sources,
+        scores,
+        window=window_index,
+        batch_size=batch_size,
+        captions=captions,
     )
     # A photo with no readable source, or one whose vector already existed, is
     # not a failure; report only the photos that produced no vector at all.
@@ -621,10 +630,20 @@ def export_window(
     thumbs_dir.mkdir(parents=True, exist_ok=True)
 
     captions = load_captions()
+    from photo_scanner.feature_extractor import caption_offsets_from_model
+
+    caption_offsets = caption_offsets_from_model()
     items: list[dict] = []
     skipped = 0
     for number, photo in enumerate(photos, start=1):
-        item = build_item(photo, series, threshold, thumbs_dir, captions)
+        item = build_item(
+            photo,
+            series,
+            threshold,
+            thumbs_dir,
+            captions,
+            caption_offsets=caption_offsets,
+        )
         if item is None:
             skipped += 1
         else:
@@ -635,7 +654,7 @@ def export_window(
     stored = missing = 0
     if capture:
         stored, missing = capture_features(
-            photos, int(window["index"]), thumbs_dir
+            photos, int(window["index"]), thumbs_dir, captions=captions
         )
         console.print(
             f"[green]✓[/green] Embedded {stored} photos "
@@ -773,7 +792,7 @@ def main() -> None:
             console.print(f"[red]{exc}[/red]")
             raise SystemExit(1)
         stored, missing = capture_features(
-            photos, args.backfill_window, out_dir / "thumbs"
+            photos, args.backfill_window, out_dir / "thumbs", captions=load_captions()
         )
         console.print(
             f"[green]✓[/green] Backfilled {stored} features for window "
@@ -790,7 +809,10 @@ def main() -> None:
             console.print("[red]No matching photos for the published window.[/red]")
             raise SystemExit(1)
         stored, missing = capture_features(
-            photos, int(existing.get("index", 0)), out_dir / "thumbs"
+            photos,
+            int(existing.get("index", 0)),
+            out_dir / "thumbs",
+            captions=load_captions(),
         )
         console.print(
             f"[green]✓[/green] Backfilled {stored} features for window "

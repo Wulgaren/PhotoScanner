@@ -130,6 +130,14 @@ def recommended_threshold_from_model(model_path: Union[str, Path, None] = None) 
     return float(value) if value is not None else None
 
 
+def caption_offsets_from_model(model_path: Union[str, Path, None] = None) -> dict[str, float]:
+    """Read learned per-caption threshold offsets from a model pkl."""
+    value = load_model_metadata(model_path).get("caption_offsets")
+    if not isinstance(value, dict):
+        return {}
+    return {str(key): float(offset) for key, offset in value.items()}
+
+
 def saved_backbone_from_model(model_path: Union[str, Path, None] = None) -> Optional[str]:
     """Backbone tag the model was trained with, so callers do not have to guess."""
     value = load_model_metadata(model_path).get("backbone")
@@ -298,6 +306,7 @@ class AestheticScorer:
         self.scaler = None
         self.is_one_class = True
         self.recommended_threshold: Optional[float] = None
+        self.caption_offsets: dict[str, float] = {}
     
     def train(self, good_features: np.ndarray, bad_features: np.ndarray = None,
               sample_weight: np.ndarray = None):
@@ -377,6 +386,7 @@ class AestheticScorer:
                 'backbone': self.backbone,
                 'feature_dim': self.feature_extractor.feature_dim,
                 'recommended_threshold': self.recommended_threshold,
+                'caption_offsets': self.caption_offsets,
             }, f)
         print(f"Model saved to {path}")
     
@@ -403,4 +413,6 @@ class AestheticScorer:
         self.is_one_class = data.get('is_one_class', True)  # Default to one-class for old models
         self.backbone = saved_backbone or self.feature_extractor.model_name
         self.recommended_threshold = data.get('recommended_threshold')
+        saved_offsets = data.get('caption_offsets')
+        self.caption_offsets = saved_offsets if isinstance(saved_offsets, dict) else {}
         print(f"Model loaded from {path}")

@@ -9,6 +9,7 @@ import pytest
 
 from export_review_site import (
     build_item,
+    capture_features,
     format_window_label,
     is_video_path,
     load_captions,
@@ -198,6 +199,76 @@ def test_build_item_includes_caption_only_when_present(monkeypatch, tmp_path):
     bare = build_item(photo, {}, 0.5, tmp_path, {})
     assert bare is not None
     assert "caption" not in bare
+
+
+def test_build_item_applies_caption_threshold_offset(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "export_review_site.ensure_site_thumb", lambda photo, dest: True
+    )
+    photo = {
+        "uuid": "aaaa-1/L0/001",
+        "date": "2023-11-18T08:23:18+01:00",
+        "score": 0.4,
+        "series_id": 0,
+    }
+    captions = {"AAAA-1": "coast north"}
+    item = build_item(
+        photo,
+        {},
+        0.5,
+        tmp_path,
+        captions,
+        caption_offsets={"coast north": -0.15},
+    )
+    assert item is not None
+    assert item["default_delete"] is False
+    plain = build_item(photo, {}, 0.5, tmp_path, captions)
+    assert plain is not None
+    assert plain["default_delete"] is True
+
+    photo = dict(photo, score=0.55)
+    captions = {"AAAA-1": "city park"}
+    item = build_item(
+        photo,
+        {},
+        0.5,
+        tmp_path,
+        captions,
+        caption_offsets={"city park": 0.18},
+    )
+    assert item is not None
+    assert item["default_delete"] is True
+
+
+def test_capture_features_forwards_captions(tmp_path, monkeypatch):
+    import export_review_site as site
+    from photo_scanner import feedback_features
+
+    image = tmp_path / "img.jpg"
+    image.write_bytes(b"x")
+    monkeypatch.setattr(
+        site, "resolve_readable_image", lambda path, uuid=None: image
+    )
+    calls = []
+
+    def fake_record(sources, scores, *, window, batch_size=32, captions=None):
+        calls.append((sources, scores, window, captions))
+        return len(sources), len(sources)
+
+    monkeypatch.setattr(feedback_features, "record_photo_features", fake_record)
+
+    stored, missing = capture_features(
+        [photo("A", "2024-01-01T00:00:00+00:00", 0.4)],
+        3,
+        tmp_path,
+        captions={"A": "coast north"},
+    )
+    assert (stored, missing) == (1, 0)
+    assert len(calls) == 1
+    sources, scores, window, captions = calls[0]
+    assert set(sources) == {"A"}
+    assert window == 3
+    assert captions == {"A": "coast north"}
 
 
 def test_parse_uuid_text_accepts_lines_commas_json_comments_and_dedupes():

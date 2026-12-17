@@ -21,6 +21,7 @@ from review_gui import (
     inject_local_script,
     parse_skip_terms,
     phone_reviewed_through,
+    score_below_threshold,
 )
 
 
@@ -121,6 +122,71 @@ def test_phone_cutoff_excludes_first_photo_of_next_window():
     assert keys["phone"] == {"u:A"}
 
 
+def test_score_below_threshold_applies_caption_offsets():
+    captions = {"A": "coast north", "B": "city park"}
+
+    # Negative offset lowers the effective threshold: mid-score is no longer below.
+    assert (
+        score_below_threshold(
+            photo("A", "2024-01-01T00:00:00+00:00", 0.4),
+            0.5,
+            captions,
+            {"coast north": -0.15},
+        )
+        is False
+    )
+    # Positive offset raises it: just above base is now below.
+    assert (
+        score_below_threshold(
+            photo("B", "2024-01-01T00:00:00+00:00", 0.55),
+            0.5,
+            captions,
+            {"city park": 0.18},
+        )
+        is True
+    )
+    # None score never counts as below.
+    assert score_below_threshold(
+        {"uuid": "A", "score": None}, 0.5, captions, {"coast north": 0.2}
+    ) is False
+    # No caption or unknown caption keeps the base threshold.
+    assert (
+        score_below_threshold(
+            photo("C", "2024-01-01T00:00:00+00:00", 0.4),
+            0.5,
+            captions,
+            {"coast north": -0.15},
+        )
+        is True
+    )
+    assert (
+        score_below_threshold(
+            photo("Z", "2024-01-01T00:00:00+00:00", 0.6),
+            0.5,
+            captions,
+            {"coast north": 0.2},
+        )
+        is False
+    )
+
+
+def test_data_premark_applies_caption_offset():
+    a = photo("A", "2024-01-01T00:00:00+00:00", 0.35, series_id=1)
+    sibling = photo("S", "2024-01-01T00:00:00+00:00", 0.9, series_id=1)
+    review = LocalReview(
+        [a],
+        photos_by_series([a, sibling]),
+        threshold=0.5,
+        page_size=10,
+        captions={"A": "coast north"},
+        caption_offsets={"coast north": -0.15},
+        results_path=Path("r.json"),
+        scan_date="x",
+    )
+    data = review.data()
+    assert data["photos"][0]["default_delete"] is False
+
+
 def test_data_builds_window_and_premarks():
     a = photo("A", "2024-01-01T00:00:00+00:00", 0.2, series_id=1)
     b = photo("B", "2024-01-02T00:00:00+00:00", 0.45, series_id=2)
@@ -215,7 +281,7 @@ def test_save_happy_path(monkeypatch):
         "record_review_kept",
         lambda uuids: kept_calls.append(uuids) or 0,
     )
-    monkeypatch.setattr(review_gui, "embed_missing", lambda photos: None)
+    monkeypatch.setattr(review_gui, "embed_missing", lambda photos, captions=None: None)
 
     result = review.save(review.fingerprint(), ["A", "B"], ["A"])
 
@@ -276,7 +342,7 @@ def test_save_album_failure_leaves_queue_unchanged(monkeypatch):
     monkeypatch.setattr(review_gui, "add_photos_to_album", lambda uuids, album: False)
     monkeypatch.setattr(review_gui, "record_added_photos", lambda *args: None)
     monkeypatch.setattr(review_gui, "record_review_kept", lambda uuids: 0)
-    monkeypatch.setattr(review_gui, "embed_missing", lambda photos: None)
+    monkeypatch.setattr(review_gui, "embed_missing", lambda photos, captions=None: None)
 
     result = review.save(review.fingerprint(), ["A"], ["A"])
 
@@ -304,8 +370,8 @@ def test_embed_missing_embeds_only_missing_uuids(tmp_path, monkeypatch):
 
     calls: list[tuple] = []
 
-    def fake_record(sources, scores, *, window, batch_size=32):
-        calls.append((sources, scores, window))
+    def fake_record(sources, scores, *, window, batch_size=32, captions=None):
+        calls.append((sources, scores, window, captions))
         return len(sources), len(sources)
 
     monkeypatch.setattr(review_gui, "record_photo_features", fake_record)
@@ -314,13 +380,15 @@ def test_embed_missing_embeds_only_missing_uuids(tmp_path, monkeypatch):
         [
             photo("A", "2024-01-01T00:00:00+00:00", 0.2),
             photo("B", "2024-01-02T00:00:00+00:00", 0.3),
-        ]
+        ],
+        captions={"B": "coast north"},
     )
 
     assert len(calls) == 1
-    sources, scores, window = calls[0]
+    sources, scores, window, captions = calls[0]
     assert set(sources) == {"B"}
     assert window is None
+    assert captions == {"B": "coast north"}
 
     after = feedback_features.load_flagged_features()[store_key]["A"]
     assert after["when"] == before["when"]

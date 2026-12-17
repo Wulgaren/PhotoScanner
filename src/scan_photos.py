@@ -28,7 +28,8 @@ from photo_scanner.thumbs import (
     build_uuid_to_path_index,
     resolve_scorable_image,
 )
-from photo_scanner.feedback_features import record_flagged_batch
+from photo_scanner.feedback_features import effective_threshold, record_flagged_batch
+from photo_scanner.photos_captions import load_captions
 from learn_from_feedback import normalize_uuid
 
 DEFAULT_SCAN_THRESHOLD = 0.3
@@ -99,6 +100,16 @@ def scan(after_date: datetime, score_threshold: float = None,
         f"[dim]Flag scores below {score_threshold:.3f} "
         f"({threshold_source}; override with --threshold)[/dim]\n"
     )
+
+    captions = load_captions()
+    caption_offsets = scorer.caption_offsets
+
+    def threshold_for(photo):
+        return effective_threshold(
+            score_threshold,
+            captions.get(normalize_uuid(photo.uuid)),
+            caption_offsets,
+        )
     
     # Connect to Photos
     console.print("Connecting to Apple Photos...")
@@ -245,10 +256,12 @@ def scan(after_date: datetime, score_threshold: float = None,
     flagged_entries = [
         (normalize_uuid(p.uuid), p.features, p.score)
         for p in photo_infos
-        if p.score < score_threshold and p.uuid
+        if p.score < threshold_for(p) and p.uuid
     ]
     if flagged_entries:
-        stored = record_flagged_batch(flagged_entries, model_name, EMBED_PREPROCESS)
+        stored = record_flagged_batch(
+            flagged_entries, model_name, EMBED_PREPROCESS, captions=captions
+        )
         console.print(
             f"[dim]✓ Saved features for {stored:,} flagged photos "
             f"(.cache/flagged_features.pkl) for feedback learning[/dim]"
@@ -272,7 +285,9 @@ def scan(after_date: datetime, score_threshold: float = None,
     series_list = detector.rank_series(series_list)
     
     # Get deletion suggestions
-    deletable = get_deletion_suggestions(series_list, score_threshold=score_threshold)
+    deletable = get_deletion_suggestions(
+        series_list, score_threshold=score_threshold, threshold_for=threshold_for
+    )
     
     # Statistics
     console.print("\n" + "=" * 60)

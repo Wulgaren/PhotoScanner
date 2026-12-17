@@ -220,7 +220,8 @@ class SeriesDetector:
 
 
 def get_deletion_suggestions(series_list: List[PhotoSeries], 
-                            score_threshold: float = 0.3) -> List[PhotoInfo]:
+                            score_threshold: float = 0.3,
+                            threshold_for=None) -> List[PhotoInfo]:
     """
     Get photos that can be safely deleted.
     
@@ -232,6 +233,8 @@ def get_deletion_suggestions(series_list: List[PhotoSeries],
     Args:
         series_list: Ranked photo series
         score_threshold: Only suggest deletion for photos below this score
+        threshold_for: Optional callable PhotoInfo -> float giving that photo's
+            effective deletion threshold; None keeps score_threshold
         
     Returns:
         List of photos that can be deleted
@@ -246,7 +249,8 @@ def get_deletion_suggestions(series_list: List[PhotoSeries],
             if i == series.best_photo_idx:
                 continue  # Keep the best
             
-            if photo.score is not None and photo.score < score_threshold:
+            threshold = threshold_for(photo) if threshold_for is not None else score_threshold
+            if photo.score is not None and photo.score < threshold:
                 deletable.append(photo)
     
     # Sort by score (lowest first = most confident deletions)

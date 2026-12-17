@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+import pickle
+
 import numpy as np
 import pytest
 
@@ -110,4 +113,183 @@ def test_calibrate_threshold_centres_a_wide_tie(store):
     assert 0.2 < t < 0.8                # centre of the gap, not 1e-6
     assert all(s >= t for s in keep)
     assert all(s < t for s in delete)
+
+
+def test_caption_stored_and_carried_forward(store):
+    store.record_flagged_batch(
+        [("U1", np.zeros(4), 0.1), ("U2", np.zeros(4), 0.2)],
+        "b", "p",
+        captions={"U1": "  coast north  "},
+    )
+    loaded = store.flagged_for_backbone("b", "p")
+    assert loaded["U1"]["caption"] == "coast north"
+    assert "caption" not in loaded["U2"]
+
+    # Rewriting without a caption keeps the previously stored one.
+    store.record_flagged_batch([("U1", np.ones(4), 0.3)], "b", "p")
+    loaded = store.flagged_for_backbone("b", "p")
+    assert loaded["U1"]["caption"] == "coast north"
+    assert loaded["U1"]["score"] == pytest.approx(0.3)
+
+    # A blank new caption also keeps the old one.
+    store.record_flagged_batch(
+        [("U1", np.ones(4), 0.4)], "b", "p", captions={"U1": "   "}
+    )
+    assert store.flagged_for_backbone("b", "p")["U1"]["caption"] == "coast north"
+
+    # A non-blank new caption replaces it.
+    store.record_flagged_batch(
+        [("U1", np.ones(4), 0.5)], "b", "p", captions={"U1": "city park"}
+    )
+    assert store.flagged_for_backbone("b", "p")["U1"]["caption"] == "city park"
+
+
+def test_record_photo_features_passes_captions(store, tmp_path, monkeypatch):
+    sources = {"UUID-1": tmp_path / "1.jpg"}
+
+    class FakeExtractor:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def extract_batch(self, paths, batch_size=32):
+            return {str(path): np.ones(768, dtype=np.float32) for path in paths}
+
+    monkeypatch.setattr(
+        "photo_scanner.feature_extractor.FeatureExtractor", FakeExtractor
+    )
+    ff.record_photo_features(
+        sources, {"UUID-1": 0.2}, window=3, captions={"UUID-1": " coast "}
+    )
+    loaded = next(iter(store.load_flagged_features().values()))
+    assert loaded["UUID-1"]["caption"] == "coast"
+
+
+def test_caption_tags_normalizes_and_dedupes():
+    assert ff.caption_tags("  COAST   North ; ; travel;coast north ") == [
+        "coast north",
+        "travel",
+    ]
+    assert ff.caption_tags("") == []
+    assert ff.caption_tags(None) == []
+
+
+def test_learn_caption_offsets_formula_and_min_examples():
+    records = {}
+    kept = set()
+    deleted = set()
+    for i in range(20):
+        kept.add(f"keep-{i}")
+        caption = "COAST  NORTH; travel" if i < 10 else "coast north"
+        records[f"KEEP-{i}/L0/001"] = {"caption": caption}
+    for i in range(20):
+        deleted.add(f"DEL-{i}")
+        caption = (
+            "city park; City  Park ; anime"
+            if i == 0
+            else "city park; anime"
+        )
+        records[f"DEL-{i}/L0/001"] = {"caption": caption}
+    records["UNLABELED-1"] = {"caption": "coast north"}
+    records["NOCAP-1"] = {}
+    kept.add("NOCAP-1")
+    deleted.add("NOCAP-1")
+
+    offsets = ff.learn_caption_offsets(records, kept, deleted)
+    base_p = (20 + ff.CAPTION_SMOOTHING) / (20 + 20 + 2 * ff.CAPTION_SMOOTHING)
+    base_logit = math.log(base_p / (1 - base_p))
+
+    def expected(tag_kept, tag_deleted):
+        tag_p = (tag_deleted + ff.CAPTION_SMOOTHING * base_p) / (
+            tag_kept + tag_deleted + ff.CAPTION_SMOOTHING
+        )
+        raw = ff.CAPTION_SHIFT_PER_LOG_ODDS * (
+            math.log(tag_p / (1 - tag_p)) - base_logit
+        )
+        return max(-ff.CAPTION_MAX_SHIFT, min(ff.CAPTION_MAX_SHIFT, raw))
+
+    expected_kept = expected(20, 0)
+    expected_deleted = expected(0, 20)
+    assert offsets["coast north"] == pytest.approx(expected_kept)
+    assert offsets["coast north"] < 0
+    assert offsets["city park"] == pytest.approx(expected_deleted)
+    assert offsets["anime"] == pytest.approx(expected_deleted)
+    assert offsets["city park"] > 0
+    assert "travel" not in offsets
+    assert "unlabeled tag" not in offsets
+    assert ff.learn_caption_offsets({}, set(), set()) == {}
+
+
+def test_learn_caption_offsets_keeps_sign_under_skewed_baseline():
+    records = {}
+    kept = set()
+    deleted = set()
+    for i in range(5):
+        kept.add(f"K{i}")
+        records[f"K{i}"] = {"caption": "keep tag"}
+    for i in range(20):
+        deleted.add(f"D{i}")
+        records[f"D{i}"] = {"caption": "hot tag"}
+    for i in range(80):
+        deleted.add(f"O{i}")
+        records[f"O{i}"] = {"caption": "other tag"}
+
+    offsets = ff.learn_caption_offsets(records, kept, deleted)
+    assert offsets["hot tag"] > 0
+    assert offsets["other tag"] > 0
+
+
+def test_caption_threshold_delta_and_effective_threshold():
+    offsets = {"coast north": -0.15, "travel": -0.1, "city park": 0.18}
+    assert ff.caption_threshold_delta("coast north; travel", offsets) == pytest.approx(-0.2)
+    assert ff.caption_threshold_delta(
+        "coast north; city park", offsets
+    ) == pytest.approx(0.03)
+    assert ff.caption_threshold_delta("unknown", offsets) == 0.0
+    assert ff.caption_threshold_delta("", offsets) == 0.0
+    assert ff.caption_threshold_delta("coast north", {}) == 0.0
+
+    assert ff.effective_threshold(0.5, "coast north", offsets) == pytest.approx(0.35)
+    assert ff.effective_threshold(0.5, "unknown", offsets) == pytest.approx(0.5)
+    assert ff.effective_threshold(0.5, None, offsets) == pytest.approx(0.5)
+    assert ff.effective_threshold(
+        0.5, "city park", {"city park": 5.0}
+    ) == pytest.approx(0.7)
+    assert ff.effective_threshold(0.1, "coast north", offsets) == 0.0
+    assert ff.effective_threshold(0.95, "city park", offsets) == 1.0
+
+
+def test_caption_offsets_from_model_roundtrip(tmp_path):
+    from photo_scanner import feature_extractor as fe
+
+    path = tmp_path / "aesthetic_model.pkl"
+    with open(path, "wb") as f:
+        pickle.dump({"caption_offsets": {"coast north": -0.15, "city": 0.12}}, f)
+    offsets = fe.caption_offsets_from_model(path)
+    assert set(offsets) == {"coast north", "city"}
+    assert offsets["coast north"] == pytest.approx(-0.15)
+    assert offsets["city"] == pytest.approx(0.12)
+
+    assert fe.caption_offsets_from_model(tmp_path / "missing.pkl") == {}
+
+    bad = tmp_path / "bad.pkl"
+    with open(bad, "wb") as f:
+        pickle.dump({"caption_offsets": ["not", "a", "dict"]}, f)
+    assert fe.caption_offsets_from_model(bad) == {}
+
+
+def test_aesthetic_scorer_roundtrips_caption_offsets(tmp_path):
+    from photo_scanner import feature_extractor as fe
+
+    class FakeExtractor:
+        model_name = "test-backbone"
+        feature_dim = 4
+
+    scorer = fe.AestheticScorer(FakeExtractor())
+    scorer.caption_offsets = {"coast north": -0.15}
+    path = tmp_path / "model.pkl"
+    scorer.save(path)
+
+    loaded = fe.AestheticScorer(FakeExtractor())
+    loaded.load(path)
+    assert loaded.caption_offsets == {"coast north": -0.15}
 

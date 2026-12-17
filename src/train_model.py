@@ -46,7 +46,9 @@ from photo_scanner.thumbs import (
 from photo_scanner.feedback_features import (
     calibrate_threshold,
     flagged_for_backbone,
+    learn_caption_offsets,
 )
+from photo_scanner.photos_captions import load_captions
 from photo_scanner.holdout import bad_key, good_key, is_holdout
 from photo_scanner.negative_features import (
     persisted_negatives,
@@ -507,6 +509,22 @@ def train(
             "(Scan → Review/Move → Learn) so deletions become hard negatives[/dim]"
         )
 
+    caption_records = {}
+    library_captions = None
+    for uuid in flagged:
+        record = flagged[uuid]
+        caption = record.get("caption") if isinstance(record, dict) else None
+        if not caption:
+            if library_captions is None:
+                library_captions = load_captions()
+            caption = library_captions.get(normalize_uuid(uuid))
+        if not caption:
+            continue
+        caption_records[uuid] = {"caption": caption}
+    caption_offsets = learn_caption_offsets(
+        caption_records, flagged_rescued, flagged_deleted
+    )
+
     console.print(f"\nReady to extract features from:")
     console.print(f"  • [green]{len(good_paths):,}[/green] good photos")
     if has_any_bad:
@@ -801,6 +819,16 @@ def train(
             "Scan keeps its --threshold default (0.3).[/dim]"
         )
 
+    # ---- Caption threshold offsets learned from flagged captions ----
+    scorer.caption_offsets = caption_offsets
+    if caption_offsets:
+        console.print(
+            f"[green]✓[/green] Learned caption threshold offsets for "
+            f"{len(caption_offsets)} caption tag(s)"
+        )
+    else:
+        console.print("[dim]No caption threshold offsets learned[/dim]")
+
     # Back up the previous model before overwriting
     if save_model:
         backup = _backup(MODEL_PATH)
@@ -823,6 +851,7 @@ def train(
         "avg_precision": cv.get("avg_precision"),
         "holdout": holdout_metrics,
         "threshold": threshold_info,
+        "caption_offsets": caption_offsets,
         "head": "MLP(512-128)",
     }
     if save_model:

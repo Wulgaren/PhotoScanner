@@ -10,9 +10,14 @@ import sys
 from pathlib import Path
 from rich.console import Console
 
-from learn_from_feedback import parse_uuid_text, record_added_photos
-from photo_scanner.feature_extractor import recommended_threshold_from_model
+from learn_from_feedback import normalize_uuid, parse_uuid_text, record_added_photos
+from photo_scanner.feature_extractor import (
+    caption_offsets_from_model,
+    recommended_threshold_from_model,
+)
+from photo_scanner.feedback_features import effective_threshold
 from photo_scanner.paths import OUTPUT_DIR, ensure_data_dirs
+from photo_scanner.photos_captions import load_captions
 
 console = Console()
 
@@ -163,10 +168,19 @@ def move_to_album(threshold: float = None, album_name: str = "To Delete",
     console.print(f"Total photos in scan: {results['total_photos']}")
     console.print(f"Threshold: {threshold} ({source_label})")
     
-    # Find photos below threshold
+    # Find photos below their caption-adjusted threshold
+    captions = load_captions()
+    caption_offsets = caption_offsets_from_model()
     photos_to_move = [
-        p for p in results['photos'] 
-        if p['score'] < threshold and p.get('uuid')
+        p for p in results['photos']
+        if p.get('score') is not None
+        and float(p['score'])
+        < effective_threshold(
+            threshold,
+            captions.get(normalize_uuid(p.get('uuid'))),
+            caption_offsets,
+        )
+        and p.get('uuid')
     ]
     
     console.print(f"\nPhotos below {threshold}: [yellow]{len(photos_to_move)}[/yellow]")
