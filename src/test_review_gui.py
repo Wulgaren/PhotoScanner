@@ -131,7 +131,7 @@ def test_score_below_threshold_applies_caption_offsets():
             photo("A", "2024-01-01T00:00:00+00:00", 0.4),
             0.5,
             captions,
-            {"coast north": -0.15},
+            {"coast": -0.15},
         )
         is False
     )
@@ -147,7 +147,7 @@ def test_score_below_threshold_applies_caption_offsets():
     )
     # None score never counts as below.
     assert score_below_threshold(
-        {"uuid": "A", "score": None}, 0.5, captions, {"coast north": 0.2}
+        {"uuid": "A", "score": None}, 0.5, captions, {"coast": 0.2}
     ) is False
     # No caption or unknown caption keeps the base threshold.
     assert (
@@ -155,7 +155,7 @@ def test_score_below_threshold_applies_caption_offsets():
             photo("C", "2024-01-01T00:00:00+00:00", 0.4),
             0.5,
             captions,
-            {"coast north": -0.15},
+            {"coast": -0.15},
         )
         is True
     )
@@ -164,7 +164,7 @@ def test_score_below_threshold_applies_caption_offsets():
             photo("Z", "2024-01-01T00:00:00+00:00", 0.6),
             0.5,
             captions,
-            {"coast north": 0.2},
+            {"coast": 0.2},
         )
         is False
     )
@@ -179,7 +179,7 @@ def test_data_premark_applies_caption_offset():
         threshold=0.5,
         page_size=10,
         captions={"A": "coast north"},
-        caption_offsets={"coast north": -0.15},
+        caption_offsets={"coast": -0.15},
         results_path=Path("r.json"),
         scan_date="x",
     )

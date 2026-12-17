@@ -103,6 +103,21 @@ def test_calibrate_threshold_prefers_useful_over_degenerate(store):
     assert flagged_keep <= 5            # without drowning them in rescues
 
 
+def test_calibrate_threshold_keeps_rescue_floor(store):
+    # With score < t flagging: a pure F1 cut would raise t to catch all
+    # deletions, flagging the 70 low rescues (only 30% kept). The keep floor
+    # allows flagging at most 20 rescues, so it settles just below 0.2.
+    keep = [0.2] * 70 + [0.9] * 30
+    delete = [0.1 + 0.004 * i for i in range(100)]
+    t = store.calibrate_threshold(keep, delete)
+    assert t is not None
+    flagged_keep = sum(s < t for s in keep)
+    flagged_delete = sum(s < t for s in delete)
+    assert flagged_keep == 0
+    assert 1 - flagged_keep / len(keep) >= store.MIN_RESCUE_KEEP_RATE
+    assert flagged_delete >= 20
+
+
 def test_calibrate_threshold_centres_a_wide_tie(store):
     # Perfect separation: every cut between the classes scores F1=1.0.
     # Returning the lowest edge yields a near-zero threshold that flags nothing.
@@ -166,8 +181,12 @@ def test_record_photo_features_passes_captions(store, tmp_path, monkeypatch):
 
 def test_caption_tags_normalizes_and_dedupes():
     assert ff.caption_tags("  COAST   North ; ; travel;coast north ") == [
-        "coast north",
+        "coast",
         "travel",
+    ]
+    # Every coast member variant collapses to the shared "coast" tag.
+    assert ff.caption_tags("coast south; coast east; cost west; coast nort") == [
+        "coast",
     ]
     assert ff.caption_tags("") == []
     assert ff.caption_tags(None) == []
@@ -209,8 +228,9 @@ def test_learn_caption_offsets_formula_and_min_examples():
 
     expected_kept = expected(20, 0)
     expected_deleted = expected(0, 20)
-    assert offsets["coast north"] == pytest.approx(expected_kept)
-    assert offsets["coast north"] < 0
+    assert offsets["coast"] == pytest.approx(expected_kept)
+    assert offsets["coast"] < 0
+    assert "coast north" not in offsets
     assert offsets["city park"] == pytest.approx(expected_deleted)
     assert offsets["anime"] == pytest.approx(expected_deleted)
     assert offsets["city park"] > 0
@@ -239,16 +259,17 @@ def test_learn_caption_offsets_keeps_sign_under_skewed_baseline():
 
 
 def test_caption_threshold_delta_and_effective_threshold():
-    offsets = {"coast north": -0.15, "travel": -0.1, "city park": 0.18}
+    offsets = {"coast": -0.15, "travel": -0.1, "city park": 0.18}
     assert ff.caption_threshold_delta("coast north; travel", offsets) == pytest.approx(-0.2)
     assert ff.caption_threshold_delta(
         "coast north; city park", offsets
     ) == pytest.approx(0.03)
     assert ff.caption_threshold_delta("unknown", offsets) == 0.0
     assert ff.caption_threshold_delta("", offsets) == 0.0
-    assert ff.caption_threshold_delta("coast north", {}) == 0.0
+    assert ff.caption_threshold_delta("coast south", {}) == 0.0
 
     assert ff.effective_threshold(0.5, "coast north", offsets) == pytest.approx(0.35)
+    assert ff.effective_threshold(0.5, "coast south", offsets) == pytest.approx(0.35)
     assert ff.effective_threshold(0.5, "unknown", offsets) == pytest.approx(0.5)
     assert ff.effective_threshold(0.5, None, offsets) == pytest.approx(0.5)
     assert ff.effective_threshold(

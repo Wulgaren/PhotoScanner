@@ -10,9 +10,9 @@ source venv/bin/activate
 
 ## Train
 
-Favorited photos before the cutoff are positive examples. Optional `BadPhotos/` images (repo root) are negatives. Feedback matters too: photos you **deleted** after Scan flagged them become hard negatives (weight ×3 by default — they describe the exact decision boundary the scanner ranks), and photos you **rescued** stay positives. Scan persists a 768-float feature vector per flagged photo (`.cache/flagged_features.pkl`) because a deleted photo's image is gone from Photos by Train time.
+Favorited photos before the cutoff are positive examples. Optional `BadPhotos/` images (repo root) are negatives. Feedback matters too: photos you **deleted** after Scan flagged them become hard negatives (weight ×3 by default), and photos you **rescued** become hard positives (weight ×5); easy favorites and BadPhotos weigh ×0.2 so the head focuses on the rescue-vs-deletion boundary. Scan persists a 768-float feature vector per flagged photo (`.cache/flagged_features.pkl`) because a deleted photo's image is gone from Photos by Train time.
 
-Each run prints cross-validated ROC-AUC / avg-precision (5 folds) and writes `.cache/train_metrics.json`, so runs are comparable. At the end it derives the Scan flag threshold from your rescue/delete decisions (best F1: catch deletions, keep rescues).
+Each run prints cross-validated ROC-AUC / avg-precision (5 folds) and writes `.cache/train_metrics.json`, so runs are comparable. At the end it derives the Scan flag threshold from your rescue/delete decisions: keep at least 80% of rescues unflagged, then catch as many confirmed deletions as possible under that floor.
 
 ```bash
 python src/train_model.py --cutoff-date 2023-11-18

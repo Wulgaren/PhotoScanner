@@ -75,9 +75,12 @@ ensure_data_dirs()
 RESCUED_PHOTOS_FILE = CACHE_DIR / 'rescued_photos.json'
 METRICS_FILE = CACHE_DIR / 'train_metrics.json'
 
-# Hard negatives (photos you actually deleted) describe the exact decision
-# boundary the scanner ranks, so they outrank the junk in BadPhotos/.
+# Rescues and confirmed deletions describe the exact decision boundary the
+# scanner ranks, so they weigh more than easy favorites and BadPhotos junk.
+# Keeping easy examples light lets the MLP spend capacity on that boundary.
 DEFAULT_HARD_NEG_WEIGHT = 3.0
+DEFAULT_HARD_POS_WEIGHT = 5.0
+DEFAULT_EASY_EXAMPLE_WEIGHT = 0.2
 DEFAULT_CV_FOLDS = 5
 
 
@@ -648,8 +651,9 @@ def train(
     )
 
     # ---- Build the training matrix ----
-    # Rows: favorites+rescued+session-kept (w=1), BadPhotos/feedback-bad (w=1),
-    # confirmed deletions from flagged feedback (w=hard_neg_weight).
+    # Easy rows (favorites, BadPhotos, feedback-bad) get w=easy_weight;
+    # rescued positives get w=hard_pos_weight; confirmed deletions from
+    # flagged feedback get w=hard_neg_weight.
     features_list, labels_list, weights_list = [], [], []
     holdout_list = []         # True when the photo belongs to the eval holdout
     rescued_row_idx = []      # positives the user actively rescued
@@ -659,11 +663,14 @@ def train(
         if feat is None:
             continue
         uid = normalize_uuid(uuid) if uuid else ""
-        if uid and uid in rescued_uuids:
+        is_rescued = bool(uid and uid in rescued_uuids)
+        if is_rescued:
             rescued_row_idx.append(len(features_list))
         features_list.append(feat)
         labels_list.append(1)
-        weights_list.append(1.0)
+        weights_list.append(
+            DEFAULT_HARD_POS_WEIGHT if is_rescued else DEFAULT_EASY_EXAMPLE_WEIGHT
+        )
         holdout_list.append(is_holdout(good_key(uuid, path)))
 
     # Rescued flagged photos the favorites pass missed (e.g. no longer favorited)
@@ -672,7 +679,7 @@ def train(
         rescued_row_idx.append(len(features_list))
         features_list.append(rec["feature"])
         labels_list.append(1)
-        weights_list.append(1.0)
+        weights_list.append(DEFAULT_HARD_POS_WEIGHT)
         holdout_list.append(is_holdout(good_key(uuid)))
 
     n_flagged_deleted_used = 0
@@ -688,7 +695,7 @@ def train(
     for digest, feat in bad_feature_map.items():
         features_list.append(feat)
         labels_list.append(0)
-        weights_list.append(1.0)
+        weights_list.append(DEFAULT_EASY_EXAMPLE_WEIGHT)
         holdout_list.append(is_holdout(bad_key(digest)))
 
     X = np.array(features_list)
@@ -845,6 +852,8 @@ def train(
         "n_bad": n_bad,
         "n_confirmed_deletions": n_flagged_deleted_used,
         "hard_neg_weight": hard_neg_weight,
+        "hard_pos_weight": DEFAULT_HARD_POS_WEIGHT,
+        "easy_example_weight": DEFAULT_EASY_EXAMPLE_WEIGHT,
         "cv_folds": cv_folds if cv else None,
         "roc_auc": cv.get("roc_auc"),
         "roc_auc_folds": cv.get("roc_auc_folds"),

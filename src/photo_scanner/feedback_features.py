@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import pickle
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional
@@ -30,6 +31,7 @@ CAPTION_MIN_EXAMPLES = 20
 CAPTION_SMOOTHING = 5.0
 CAPTION_SHIFT_PER_LOG_ODDS = 0.1
 CAPTION_MAX_SHIFT = 0.2
+MIN_RESCUE_KEEP_RATE = 0.8
 
 # uuid -> record dict
 FlaggedRecord = dict
@@ -162,15 +164,26 @@ def flagged_for_backbone(backbone: str, preprocess: str) -> dict[str, FlaggedRec
     return load_flagged_features().get(store_key(backbone, preprocess), {})
 
 
+_COAST_TAG = re.compile(r"^(?:coast|cost)(?:\b|$)")
+
+
 def caption_tags(caption: Optional[str]) -> list[str]:
-    """Split a caption on ';' into unique, lowercased, whitespace-collapsed tags."""
+    """Split a caption on ';' into unique, lowercased, whitespace-collapsed tags.
+
+    All coast member variants share the single "coast" tag so they learn and
+    apply one threshold offset together.
+    """
     if not caption:
         return []
     tags: list[str] = []
     seen: set[str] = set()
     for part in str(caption).split(";"):
         tag = " ".join(part.lower().split())
-        if not tag or tag in seen:
+        if not tag:
+            continue
+        if _COAST_TAG.match(tag):
+            tag = "coast"
+        if tag in seen:
             continue
         seen.add(tag)
         tags.append(tag)
@@ -257,11 +270,13 @@ def calibrate_threshold(
     keep_scores: Iterable[float],
     delete_scores: Iterable[float],
 ) -> Optional[float]:
-    """Pick the flag threshold with the best F1 for catching real deletions.
+    """Pick the flag threshold that catches the most deletions while keeping rescues.
 
     Flag rule: score < t. `keep_scores` are photos the user rescued (must NOT
     be flagged), `delete_scores` are photos the user actually deleted (should
-    be flagged). Returns None when either side is empty.
+    be flagged). At least MIN_RESCUE_KEEP_RATE of rescues must stay unflagged;
+    within that floor, maximize deletion recall, breaking ties by considering
+    fewer rescues (lower threshold). Returns None when either side is empty.
     """
     keep = np.asarray(list(keep_scores), dtype=float)
     dele = np.asarray(list(delete_scores), dtype=float)
@@ -272,22 +287,21 @@ def calibrate_threshold(
 
     values = np.unique(np.concatenate([keep, dele]))
     candidates = np.concatenate([[values[0] - 1e-6], (values[:-1] + values[1:]) / 2.0, [values[-1]]])
-    best_f1 = -1.0
-    best_candidates: list[float] = []
+    best: tuple[float, float] | None = None
+    best_t: float | None = None
     for t in candidates:
         tp = int(np.sum(dele < t))
         fp = int(np.sum(keep < t))
-        if tp == 0 and fp == 0:
+        keep_rate = 1.0 - fp / keep.size
+        if keep_rate + 1e-12 < MIN_RESCUE_KEEP_RATE:
             continue
-        precision = tp / (tp + fp)
         recall = tp / dele.size
-        f1 = 0.0 if precision + recall == 0 else 2 * precision * recall / (precision + recall)
-        if f1 > best_f1 + 1e-12:
-            best_f1, best_candidates = f1, [float(t)]
-        elif abs(f1 - best_f1) <= 1e-12:
-            best_candidates.append(float(t))
-    if not best_candidates:
-        return None
-    # A wide tie means any cut in the gap works; take its centre instead of
-    # the lowest edge (which produced near-zero thresholds on clean splits).
-    return float(np.median(best_candidates))
+        score = (recall, keep_rate)
+        if best is None or score > best:
+            best = score
+            best_t = float(t)
+    if best_t is None:
+        # Floor unattainable only when all rescues are pinned below every
+        # candidate; keep everything rather than flagging them all.
+        return float(values[0] - 1e-6)
+    return best_t
