@@ -179,12 +179,24 @@ def test_record_photo_features_passes_captions(store, tmp_path, monkeypatch):
     assert loaded["UUID-1"]["caption"] == "coast"
 
 
-def test_caption_tags_normalizes_and_dedupes():
+@pytest.fixture
+def caption_rules(monkeypatch, tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text(
+        '{"caption_prefixes":{"coast":"coast","cost":"coast"},'
+        '"caption_aliases":{"island bay":"coast"}}'
+    )
+    monkeypatch.setattr(ff, "CONFIG_PATH", config)
+
+
+def test_caption_tags_normalizes_and_dedupes(caption_rules):
     assert ff.caption_tags("  COAST   North ; ; travel;coast north ") == [
         "coast",
         "travel",
     ]
-    # Every coast member variant collapses to the shared "coast" tag.
+    assert ff.caption_tags("island bay; coast-east; island bay west") == [
+        "coast", "island bay west"
+    ]
     assert ff.caption_tags("coast south; coast east; cost west; coast nort") == [
         "coast",
     ]
@@ -192,7 +204,7 @@ def test_caption_tags_normalizes_and_dedupes():
     assert ff.caption_tags(None) == []
 
 
-def test_learn_caption_offsets_formula_and_min_examples():
+def test_learn_caption_offsets_formula_and_min_examples(caption_rules):
     records = {}
     kept = set()
     deleted = set()
@@ -258,7 +270,7 @@ def test_learn_caption_offsets_keeps_sign_under_skewed_baseline():
     assert offsets["other tag"] > 0
 
 
-def test_caption_threshold_delta_and_effective_threshold():
+def test_caption_threshold_delta_and_effective_threshold(caption_rules):
     offsets = {"coast": -0.15, "travel": -0.1, "city park": 0.18}
     assert ff.caption_threshold_delta("coast north; travel", offsets) == pytest.approx(-0.2)
     assert ff.caption_threshold_delta(
@@ -270,6 +282,7 @@ def test_caption_threshold_delta_and_effective_threshold():
 
     assert ff.effective_threshold(0.5, "coast north", offsets) == pytest.approx(0.35)
     assert ff.effective_threshold(0.5, "coast south", offsets) == pytest.approx(0.35)
+    assert ff.effective_threshold(0.5, "Island  Bay", offsets) == pytest.approx(0.35)
     assert ff.effective_threshold(0.5, "unknown", offsets) == pytest.approx(0.5)
     assert ff.effective_threshold(0.5, None, offsets) == pytest.approx(0.5)
     assert ff.effective_threshold(

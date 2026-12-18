@@ -218,7 +218,7 @@ def test_build_item_applies_caption_threshold_offset(monkeypatch, tmp_path):
         0.5,
         tmp_path,
         captions,
-        caption_offsets={"coast": -0.15},
+        caption_offsets={"coast north": -0.15},
     )
     assert item is not None
     assert item["default_delete"] is False

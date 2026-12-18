@@ -14,16 +14,18 @@ hard negatives (same population the scanner ranks), rescues stay positives.
 
 from __future__ import annotations
 
+import json
 import math
 import pickle
 import re
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Optional
 
 import numpy as np
 
-from photo_scanner.paths import CACHE_DIR
+from photo_scanner.paths import CACHE_DIR, CONFIG_PATH
 
 FLAGGED_FEATURES_FILE = CACHE_DIR / "flagged_features.pkl"
 
@@ -164,25 +166,41 @@ def flagged_for_backbone(backbone: str, preprocess: str) -> dict[str, FlaggedRec
     return load_flagged_features().get(store_key(backbone, preprocess), {})
 
 
-_COAST_TAG = re.compile(r"^(?:coast|cost)(?:\b|$)")
+@lru_cache(maxsize=1)
+def _caption_rules(path: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Read optional local tag mappings once per scan or training run."""
+    if not path.exists():
+        return {}, {}
+    config = json.loads(path.read_text(encoding="utf-8"))
+    prefixes = config.get("caption_prefixes", {})
+    aliases = config.get("caption_aliases", {})
+    for rules in (prefixes, aliases):
+        if not isinstance(rules, dict) or not all(
+            key.strip() and isinstance(value, str) and value.strip()
+            for key, value in rules.items()
+        ):
+            raise ValueError(f"{path}: caption rules must map nonempty strings to tags")
+    return prefixes, aliases
 
 
 def caption_tags(caption: Optional[str]) -> list[str]:
     """Split a caption on ';' into unique, lowercased, whitespace-collapsed tags.
 
-    All coast member variants share the single "coast" tag so they learn and
-    apply one threshold offset together.
+    Local aliases and first-word prefixes share one learned offset per tag.
     """
     if not caption:
         return []
+    prefixes, aliases = _caption_rules(CONFIG_PATH)
     tags: list[str] = []
     seen: set[str] = set()
     for part in str(caption).split(";"):
         tag = " ".join(part.lower().split())
         if not tag:
             continue
-        if _COAST_TAG.match(tag):
-            tag = "coast"
+        if tag in aliases:
+            tag = aliases[tag]
+        elif prefixes and (word := re.match(r"\w+", tag)):
+            tag = prefixes.get(word[0], tag)
         if tag in seen:
             continue
         seen.add(tag)

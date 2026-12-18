@@ -97,6 +97,11 @@ python src/review_gui.py --threshold 0.5 --skip-captions "coast, blue sky"
 python src/review_gui.py --results output/scan_results_YYYYMMDD_HHMMSS.json --port 8765 --no-open
 ```
 
+To share learned thresholds, put lowercase mappings in the ignored root `config.json`.
+For example, `"caption_prefixes": {"coast": "coast"}` groups tags starting with
+the word `coast`. `"caption_aliases": {"island bay": "coast"}` assigns only the
+exact tag `island bay` to that group. Exact matches take precedence.
+
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--results` | latest `output/scan_results_*.json` | Scan JSON |
