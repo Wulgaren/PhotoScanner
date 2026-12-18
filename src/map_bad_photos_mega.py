@@ -255,9 +255,11 @@ def build_manifest(local_root: Path, remote_root: str) -> dict[str, object]:
     }
 
 
-def upload_backup(manifest_path: Path, backup_dir: str) -> str:
+def upload_backup(
+    manifest_path: Path, backup_dir: str, filename: str = MANIFEST_FILENAME
+) -> str:
     """Upload the manifest to MEGA, replacing the previous backup copy."""
-    destination = f"{backup_dir.rstrip('/')}/{MANIFEST_FILENAME}"
+    destination = f"{backup_dir.rstrip('/')}/{filename}"
     run_mega(mega_binary("mega-put"), [str(manifest_path), destination])
     return destination
 

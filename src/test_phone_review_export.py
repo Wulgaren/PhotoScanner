@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 
+import numpy as np
 import pytest
 
 from export_review_site import (
@@ -269,6 +270,83 @@ def test_capture_features_forwards_captions(tmp_path, monkeypatch):
     assert set(sources) == {"A"}
     assert window == 3
     assert captions == {"A": "coast north"}
+
+
+def test_rescore_photos_updates_scores_in_place(monkeypatch, tmp_path):
+    import export_review_site as site
+
+    img_a = tmp_path / "a.jpg"
+    img_b = tmp_path / "b.jpg"
+    img_c = tmp_path / "c-thumb.jpg"
+    for path in (img_a, img_b, img_c):
+        path.write_bytes(b"x")
+    readable = {"/library/a.jpg": img_a, "/library/b.jpg": img_b}
+    monkeypatch.setattr(
+        site,
+        "resolve_readable_image",
+        lambda path, uuid=None: readable.get(path),
+    )
+    fallback_calls = []
+    index = {"C": ("/library/c.jpg", "C")}
+
+    def fake_resolve_scorable_image(
+        uuid, *, path=None, uuid_to_path=None, path_edited=None, derivatives=None
+    ):
+        fallback_calls.append((uuid, path, uuid_to_path))
+        if uuid == "C":
+            return str(img_c), "/library/c.jpg", "thumb"
+        return None
+
+    monkeypatch.setattr(
+        site, "build_uuid_to_path_index", lambda: index
+    )
+    monkeypatch.setattr(site, "saved_backbone_from_model", lambda: "saved-backbone")
+    monkeypatch.setattr(site, "resolve_scorable_image", fake_resolve_scorable_image)
+
+    calls = {}
+
+    class FakeExtractor:
+        def __init__(self, *, model_name, max_edge):
+            calls["extractor"] = (model_name, max_edge)
+
+        def extract_batch(self, paths, batch_size=32):
+            calls["paths"] = list(paths)
+            return {str(path): np.array([1.0, 2.0]) for path in paths}
+
+    class FakeScorer:
+        def __init__(self, extractor):
+            self.extractor = extractor
+
+        def load(self, path):
+            calls["loaded"] = path
+
+        def score(self, features):
+            calls["features"] = features
+            return np.array([0.25, 0.75, 0.5])
+
+    monkeypatch.setattr(site, "FeatureExtractor", FakeExtractor)
+    monkeypatch.setattr(site, "AestheticScorer", FakeScorer)
+
+    photos = [
+        {"uuid": "A", "path": "/library/a.jpg", "score": 0.1},
+        {"uuid": "B", "path": "/library/b.jpg", "score": 0.2},
+        {"uuid": "C", "path": "/library/c.jpg", "score": None},
+        {"uuid": "D", "path": "/library/d.jpg", "score": None},
+    ]
+    updated = site.rescore_photos(photos)
+
+    assert updated == 3
+    assert photos[0]["score"] == 0.25
+    assert photos[1]["score"] == 0.75
+    assert photos[2]["score"] == 0.5
+    assert isinstance(photos[0]["score"], float)
+    assert photos[3]["score"] is None
+    assert calls["loaded"] == site.MODEL_PATH
+    assert set(calls["paths"]) == {str(img_a), str(img_b), str(img_c)}
+    assert calls["features"].shape == (3, 2)
+    assert ("C", "/library/c.jpg", index) in fallback_calls
+    assert ("D", "/library/d.jpg", index) in fallback_calls
+    assert calls["extractor"] == ("saved-backbone", site.EMBED_MAX_EDGE)
 
 
 def test_parse_uuid_text_accepts_lines_commas_json_comments_and_dedupes():

@@ -140,6 +140,7 @@ python src/export_review_site.py --next-window --push --squash-history
 | `--skip-features` | off | Do not embed the window (loses pairwise training signal) |
 | `--backfill-features` | off | Embed the window already in `data.json`, without rewriting the site |
 | `--backfill-window N` | off | Embed an earlier review window after its thumbs were pruned |
+| `--rescore` | off | Rescore the exported window (and its series mates) with the current saved model |
 | `--no-build-pairs` | off | Skip refreshing the pair dataset after this export |
 
 Every export embeds all photos in the window and stores the vectors in
@@ -223,6 +224,22 @@ ones) lifts held-out AUC from about 0.56 to 0.63. Prefer mining hard winners.
 
 
 
+## Finish a phone review window
+
+The launcher's **Reviewing** menu option runs this after you save the marked IDs from the phone. It embeds any window photos missing features and moves the marked photos into “To Delete”. Before you delete them, it asks whether you backed them up to MEGA; if yes, it matches their original filenames, size and mtime against MEGA `/Pictures/Other`, appends the results to `.cache/reviewed_photos_mega_map.json`, and uploads that manifest to `/Backup/reviewed_photos_mega_map.json`. Then it asks you to delete the marked photos in Photos, treats any marked photos you kept as rescues, records the rest of the window as kept, runs Learn and Train, and rescores and publishes the next window with the new calibrated threshold:
+
+```bash
+python src/finish_review_window.py --uuids-file ~/Downloads/to-delete-YYYYMMDD-HHMMSS.txt
+```
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--uuids-file` | required | Phone site Save IDs `.txt` (or pasted UUIDs) |
+| `--site-dir` | `../interactivephotoreview` | Phone site repo to read and publish |
+| `--album` | `To Delete` | Photos album for the marked deletions |
+| `--cutoff-date` | `2023-11-18` | Train cutoff date |
+| `--model` | saved model backbone | Backbone tag for Train |
+
 ## Move to album
 
 Alternative to browser review: dump low scores into Photos. The default cutoff is the scan's own threshold (the value Scan used), or Train's auto-calibrated one for older scans.
@@ -255,7 +272,10 @@ After you sort the “To Delete” album: rescued photos become positives; lefto
 ```bash
 python src/learn_from_feedback.py
 python src/learn_from_feedback.py --album "To Delete"
+python src/learn_from_feedback.py --yes
 ```
+
+`--yes` applies feedback without the interactive confirmation prompt (used by `finish_review_window.py`).
 
 ## Add captions
 

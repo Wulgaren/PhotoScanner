@@ -534,6 +534,30 @@ def prepare(state: dict, tool: str) -> bool:
     return True
 
 
+def phone_review_cycle(state: dict) -> None:
+    header(
+        "Reviewing",
+        "Finish the phone window: album → delete → Learn → Train → next window.",
+    )
+    path = ask_required_path(
+        "UUID list (Save IDs .txt)",
+        last(state, "reviewing", "uuids_file", ""),
+    )
+    put(state, "reviewing", uuids_file=path)
+    cutoff = last(state, "train", "cutoff_date", "2023-11-18")
+    argv = [
+        sys.executable,
+        str(SRC_DIR / "finish_review_window.py"),
+        "--uuids-file",
+        path,
+        "--cutoff-date",
+        str(cutoff),
+    ]
+    code = run_argv(argv)
+    if code not in (0, QUIT, DECLINED):
+        sys.exit(code)
+
+
 def guided_cycle(state: dict) -> None:
     console.print()
     console.print("[bold]Guided cycle[/bold]  Train → Scan → Review → Learn")
@@ -579,14 +603,21 @@ def main() -> None:
     console.print("     [dim]Train → Scan → Review → Learn[/dim]")
     console.print("  [bold gold1]2[/bold gold1]  Pick a tool")
     console.print("     [dim]One job, then done[/dim]")
+    console.print("  [bold gold1]3[/bold gold1]  Reviewing")
+    console.print(
+        "     [dim]Finish the phone window: album → delete → Learn → Train → next window.[/dim]"
+    )
     console.print("  [bold]q[/bold]  Quit")
     console.print()
 
-    choice = Prompt.ask("Choose", choices=["1", "2", "q"], default="1", show_choices=False)
+    choice = Prompt.ask("Choose", choices=["1", "2", "3", "q"], default="1", show_choices=False)
     if choice == "q":
         return
     if choice == "1":
         guided_cycle(state)
+        return
+    if choice == "3":
+        phone_review_cycle(state)
         return
     pick_tool(state)
 

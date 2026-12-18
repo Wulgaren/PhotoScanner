@@ -20,12 +20,19 @@ from math import ceil
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image
 from rich.console import Console
 
 from learn_from_feedback import normalize_uuid
+from photo_scanner.feature_extractor import (
+    DEFAULT_BACKBONE,
+    AestheticScorer,
+    FeatureExtractor,
+    saved_backbone_from_model,
+)
 from photo_scanner.feedback_features import effective_threshold, embedding_backbone
-from photo_scanner.paths import REPO_ROOT
+from photo_scanner.paths import MODEL_PATH, REPO_ROOT
 from photo_scanner.photos_captions import load_captions
 from photo_scanner.review_photos import (
     best_photo_index,
@@ -36,6 +43,11 @@ from photo_scanner.review_photos import (
     parse_datetime,
     photo_key,
     resolve_readable_image,
+)
+from photo_scanner.thumbs import (
+    EMBED_MAX_EDGE,
+    build_uuid_to_path_index,
+    resolve_scorable_image,
 )
 
 console = Console()
@@ -345,6 +357,48 @@ def capture_features(
     # not a failure; report only the photos that produced no vector at all.
     missing = resolvable - embedded
     return stored, max(missing, 0)
+
+
+def rescore_photos(photos: list[dict], *, batch_size: int = 32) -> int:
+    """Rescore photos in place with the saved preference model. Returns updated count."""
+    extractor = FeatureExtractor(
+        model_name=saved_backbone_from_model() or DEFAULT_BACKBONE,
+        max_edge=EMBED_MAX_EDGE,
+    )
+    scorer = AestheticScorer(extractor)
+    scorer.load(MODEL_PATH)
+
+    uuid_to_path = build_uuid_to_path_index()
+    by_path: dict[str, list[dict]] = {}
+    for photo in photos:
+        raw_path = photo.get("path") or ""
+        src = resolve_readable_image(raw_path, uuid=photo.get("uuid"))
+        if src is None:
+            resolved = resolve_scorable_image(
+                photo.get("uuid"), path=raw_path, uuid_to_path=uuid_to_path
+            )
+            src = resolved[0] if resolved else None
+        if src is None:
+            continue
+        by_path.setdefault(str(src), []).append(photo)
+
+    paths = list(by_path)
+    if not paths:
+        return 0
+
+    features = extractor.extract_batch(paths, batch_size=batch_size)
+    scored_paths = [path for path in paths if path in features]
+    if not scored_paths:
+        return 0
+
+    matrix = np.stack([np.asarray(features[path]) for path in scored_paths])
+    values = np.asarray(scorer.score(matrix)).reshape(-1)
+    updated = 0
+    for path, value in zip(scored_paths, values):
+        for photo in by_path[path]:
+            photo["score"] = float(value)
+            updated += 1
+    return updated
 
 
 def prune_thumbs(site_dir: Path, items: list[dict]) -> int:
@@ -746,6 +800,11 @@ def main() -> None:
         action="store_true",
         help="Skip refreshing the pair dataset after this export",
     )
+    parser.add_argument(
+        "--rescore",
+        action="store_true",
+        help="Rescore the exported window with the current saved preference model",
+    )
     args = parser.parse_args()
 
     console.print("\n[bold blue]PhotoScanner — Export Phone Review[/bold blue]\n")
@@ -857,6 +916,31 @@ def main() -> None:
         raise SystemExit(1)
 
     window = plan["window"]
+    if args.rescore:
+        series_ids = {
+            photo.get("series_id")
+            for photo in plan["photos"]
+            if photo.get("series_id") is not None
+        }
+        targets: list[dict] = []
+        seen: set[int] = set()
+        for photo in plan["photos"]:
+            if id(photo) not in seen:
+                seen.add(id(photo))
+                targets.append(photo)
+        for photo in all_photos:
+            series_id = photo.get("series_id")
+            if series_id is None or series_id not in series_ids:
+                continue
+            if id(photo) not in seen:
+                seen.add(id(photo))
+                targets.append(photo)
+        try:
+            updated = rescore_photos(targets)
+        except Exception as exc:
+            console.print(f"[red]Rescore failed: {exc}[/red]")
+            raise SystemExit(1)
+        console.print(f"[green]✓[/green] Rescored {updated} photos")
     threshold = args.threshold
     console.print(f"Results: [cyan]{results_path}[/cyan]")
     console.print(f"Site: [cyan]{out_dir}[/cyan]")

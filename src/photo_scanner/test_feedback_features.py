@@ -179,6 +179,31 @@ def test_record_photo_features_passes_captions(store, tmp_path, monkeypatch):
     assert loaded["UUID-1"]["caption"] == "coast"
 
 
+def test_record_photo_features_uses_explicit_backbone(store, tmp_path, monkeypatch):
+    from photo_scanner.thumbs import EMBED_PREPROCESS
+
+    sources = {"UUID-1": tmp_path / "1.jpg"}
+    seen = {}
+
+    class FakeExtractor:
+        def __init__(self, *args, **kwargs):
+            seen["model_name"] = kwargs.get("model_name")
+
+        def extract_batch(self, paths, batch_size=32):
+            return {str(path): np.ones(4, dtype=np.float32) for path in paths}
+
+    monkeypatch.setattr(
+        "photo_scanner.feature_extractor.FeatureExtractor", FakeExtractor
+    )
+    ff.record_photo_features(
+        sources, {"UUID-1": 0.3}, window=2, backbone="custom-backbone"
+    )
+    assert seen["model_name"] == "custom-backbone"
+    assert set(ff.flagged_for_backbone("custom-backbone", EMBED_PREPROCESS)) == {
+        "UUID-1"
+    }
+
+
 @pytest.fixture
 def caption_rules(monkeypatch, tmp_path):
     config = tmp_path / "config.json"
@@ -327,3 +352,29 @@ def test_aesthetic_scorer_roundtrips_caption_offsets(tmp_path):
     loaded.load(path)
     assert loaded.caption_offsets == {"coast north": -0.15}
 
+
+
+def test_record_photo_features_defaults_to_embedding_backbone(
+    store, tmp_path, monkeypatch
+):
+    from photo_scanner.thumbs import EMBED_PREPROCESS
+
+    sources = {"UUID-1": tmp_path / "1.jpg"}
+    seen = {}
+
+    class FakeExtractor:
+        def __init__(self, *args, **kwargs):
+            seen["model_name"] = kwargs.get("model_name")
+
+        def extract_batch(self, paths, batch_size=32):
+            return {str(path): np.ones(4, dtype=np.float32) for path in paths}
+
+    monkeypatch.setattr(
+        "photo_scanner.feature_extractor.FeatureExtractor", FakeExtractor
+    )
+    monkeypatch.setattr(ff, "embedding_backbone", lambda: "default-backbone")
+    ff.record_photo_features(sources, {"UUID-1": 0.3}, window=2)
+    assert seen["model_name"] == "default-backbone"
+    assert set(ff.flagged_for_backbone("default-backbone", EMBED_PREPROCESS)) == {
+        "UUID-1"
+    }

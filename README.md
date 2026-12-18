@@ -28,6 +28,7 @@ That uses `venv` and opens a numbered menu:
 
 1. **Guided cycle** — Train → Scan → Review → Learn (skip any step)
 2. **Pick a tool** — one job (including move-to-album, captions, find wallpaper, Twitter, summarize)
+3. **Reviewing** — finish the phone window: Save IDs → To Delete album → optional MEGA backup map → confirm deleted → Learn → Train → rescore and publish the next window
 
 Each job shows the equivalent `python` command, then runs it. Last dates and thresholds are remembered. After a cycle or a single tool, you are back at the shell.
 

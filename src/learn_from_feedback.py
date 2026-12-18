@@ -137,9 +137,9 @@ def get_album_photo_uuids(album_name: str) -> set:
         if not uuid_text:
             return set()
         return normalize_uuid_set(uuid_text.split(','))
-    except subprocess.CalledProcessError as e:
-        console.print(f"[red]Error reading album: {e.stderr}[/red]")
-        return set()
+    except (subprocess.CalledProcessError, OSError) as e:
+        detail = getattr(e, "stderr", None) or str(e)
+        raise RuntimeError(f"Error reading album '{album_name}': {detail}") from e
 
 
 def check_photos_exist(uuids: list) -> tuple[set, set]:
@@ -186,8 +186,9 @@ def check_photos_exist(uuids: list) -> tuple[set, set]:
             existing_text = result.stdout.strip()
             if existing_text:
                 existing.update(normalize_uuid_set(existing_text.split(',')))
-        except subprocess.CalledProcessError:
-            pass  # If error, assume none exist
+        except (subprocess.CalledProcessError, OSError) as e:
+            detail = getattr(e, "stderr", None) or str(e)
+            raise RuntimeError(f"Error checking photos in library: {detail}") from e
 
     wanted = set(normalized)
     deleted = wanted - existing
@@ -228,7 +229,7 @@ def record_added_photos(uuids: list, scan_file: str):
     console.print(f"[dim]Recorded {len(uuids)} photos in feedback history[/dim]")
 
 
-def check_feedback(album_name: str = "To Delete"):
+def check_feedback(album_name: str = "To Delete", assume_yes: bool = False):
     """
     Check which photos were rescued from the album.
     Rescued photos = user decided they're good.
@@ -315,10 +316,11 @@ def check_feedback(album_name: str = "To Delete"):
     if all_new_bad:
         console.print(f"  • [red]+{len(all_new_bad)} negative examples[/red] (deleted)")
     
-    response = input("\nApply feedback? [y/N]: ").strip().lower()
-    if response != 'y':
-        console.print("[yellow]Cancelled[/yellow]")
-        return
+    if not assume_yes:
+        response = input("\nApply feedback? [y/N]: ").strip().lower()
+        if response != 'y':
+            console.print("[yellow]Cancelled[/yellow]")
+            return
     
     # Update history - only mark rescued and deleted, not pending (store bare UUIDs)
     history['rescued'].extend(sorted(new_rescued))
@@ -415,17 +417,20 @@ def main():
     )
     parser.add_argument('--album', type=str, default='To Delete',
                        help='Album name to check (default: "To Delete")')
-    
+    parser.add_argument('--yes', action='store_true',
+                       help='Apply the feedback without asking for confirmation')
+
     args = parser.parse_args()
-    
+
     try:
-        check_feedback(album_name=args.album)
+        check_feedback(album_name=args.album, assume_yes=args.yes)
     except KeyboardInterrupt:
         console.print("\n[yellow]Interrupted[/yellow]")
     except Exception as e:
         console.print(f"\n[bold red]Error:[/bold red] {e}")
         import traceback
         traceback.print_exc()
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':

@@ -633,6 +633,11 @@ def main() -> None:
         help="Score threshold (default: Train's auto-calibrated value, else 0.5)",
     )
     parser.add_argument(
+        "--include-unflagged",
+        action="store_true",
+        help="Also queue photos at or above the threshold, for auditing recall",
+    )
+    parser.add_argument(
         "--page-size",
         type=int,
         default=1000,
@@ -706,7 +711,8 @@ def main() -> None:
     below = [
         photo
         for photo in photos
-        if score_below_threshold(photo, threshold, captions, caption_offsets)
+        if args.include_unflagged
+        or score_below_threshold(photo, threshold, captions, caption_offsets)
     ]
     skip = build_skip_keys(
         below,

@@ -132,6 +132,7 @@ def record_photo_features(
     window: int | None,
     batch_size: int = 32,
     captions: dict[str, str] | None = None,
+    backbone: str | None = None,
 ) -> tuple[int, int]:
     """Embed photos and store a vector per UUID for later training.
 
@@ -146,7 +147,7 @@ def record_photo_features(
     uuid_by_path = {str(path): uuid for uuid, path in sources.items()}
     if not uuid_by_path:
         return 0, 0
-    backbone = embedding_backbone()
+    backbone = backbone or embedding_backbone()
     extractor = FeatureExtractor(model_name=backbone)
     features = extractor.extract_batch(list(uuid_by_path), batch_size=batch_size)
     entries = [
