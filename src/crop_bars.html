@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crop bars</title>
+<style>
+  /* Same palette as the photo review site. */
+  :root {
+    --ink: #0c0b0a; --panel: #141210; --paper: #efe7d7; --muted: #a89c89;
+    --line: #2b2620; --red: #df5731; --mono: "IBM Plex Mono", ui-monospace, monospace;
+    --display: "Fraunces", Georgia, serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px clamp(14px, 3vw, 40px) 110px; background: var(--ink); color: var(--paper); font: 13px/1.5 var(--mono); }
+  h1 { margin: 0 0 24px; font: 500 30px/1.1 var(--display); }
+  main { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 30px 22px; }
+  .card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 10px; align-content: start; cursor: pointer; }
+  .card input { grid-area: 2 / 1; width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--red); }
+  .pair { grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .pair > * { min-width: 0; min-height: 0; place-self: center; }
+  .pair img { display: block; max-width: 100%; max-height: 300px; }
+  .before { position: relative; overflow: hidden; }
+  /* The outline's huge shadow covers exactly what will be cut away. */
+  .before i { position: absolute; outline: 2px solid var(--red); box-shadow: 0 0 0 2000px rgb(223 87 49 / .45); }
+  .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .kind { color: var(--muted); }
+  .card:not(:has(:checked)) .pair { opacity: .3; }
+  .card:not(:has(:checked)) .before i { display: none; }
+  :focus-visible { outline: 2px solid var(--paper); outline-offset: 3px; }
+  details { margin-top: 40px; color: var(--muted); }
+  summary { cursor: pointer; width: fit-content; }
+  li { overflow-wrap: anywhere; }
+  b { font-weight: 500; color: var(--paper); }
+  footer { position: fixed; inset: auto 0 0; display: flex; align-items: center; gap: 18px; padding: 14px clamp(14px, 3vw, 40px); background: var(--panel); border-top: 1px solid var(--line); }
+  button { flex: none; padding: 11px 20px; border: 0; border-radius: 3px; background: var(--red); color: var(--ink); font: 600 14px var(--mono); cursor: pointer; }
+  button:disabled { background: var(--line); color: var(--muted); cursor: default; }
+  output { max-height: 30vh; overflow: auto; white-space: pre-line; }
+</style>
+<h1>Crop bars</h1>
+<main><!--CARDS--></main>
+<!--SKIPPED-->
+<footer><button type="button"></button><output></output></footer>
+<script>
+  const boxes = [...document.querySelectorAll(".card input")];
+  const button = document.querySelector("button");
+  const output = document.querySelector("output");
+  const kept = () => boxes.filter((box) => box.checked).map((box) => Number(box.value));
+  const photos = (n) => `${n} photo${n === 1 ? "" : "s"}`;
+
+  function refresh() {
+    button.textContent = `Crop ${photos(kept().length)}`;
+    button.disabled = kept().length === 0;
+  }
+
+  async function crop() {
+    const keep = kept();
+    button.disabled = true;
+    boxes.forEach((box) => (box.disabled = true));
+    output.textContent = "Cropping. macOS may ask you to allow the change.";
+    try {
+      const response = await fetch("/crop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keep }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const { cropped, failed } = await response.json();
+      const undo = cropped ? " Undo in Photos with Image → Revert to Original." : "";
+      output.textContent = [`Cropped ${photos(cropped)}.${undo}`, ...failed].join("\n");
+      button.hidden = true;
+    } catch (error) {
+      output.textContent = `Lost contact with PhotoScanner: ${error.message}. Check the terminal for the result.`;
+    }
+  }
+
+  boxes.forEach((box) => box.addEventListener("change", refresh));
+  button.addEventListener("click", crop);
+  refresh();
+</script>
+</html>

@@ -33,6 +33,7 @@ COMMON_HELP = {
     "next_window": "Export the next phone review window and push the site.",
     "learn": "Turn album rescues and leftover deletes into training examples.",
     "move": "Move low-scoring photos or a saved UUID list into the Photos “To Delete” album.",
+    "crop": "Crop black, white or blurred bars off the photos selected in Photos.",
     "captions": "Fill empty captions in a smart album from learned usernames.",
     "wallpaper": "Find the current desktop wallpaper, or a screenshot, in Photos.",
     "twitter": "Curate Twitter/X images from Discord (TweetShift) with the same model.",
@@ -40,7 +41,7 @@ COMMON_HELP = {
     "finetune": "Advanced: fine-tune the CLIP backbone itself on your photos.",
 }
 
-MENU_ORDER = ("train", "scan", "review", "next_window", "learn", "move", "captions", "wallpaper", "twitter", "summarize", "finetune")
+MENU_ORDER = ("train", "scan", "review", "next_window", "learn", "move", "crop", "captions", "wallpaper", "twitter", "summarize", "finetune")
 MENU_LABELS = {
     "train": "Train",
     "scan": "Scan",
@@ -48,6 +49,7 @@ MENU_LABELS = {
     "next_window": "Publish next review window",
     "learn": "Learn from feedback",
     "move": "Move to “To Delete” album",
+    "crop": "Crop bars off selected photos",
     "captions": "Add captions",
     "wallpaper": "Find wallpaper",
     "twitter": "Twitter curator",
@@ -62,6 +64,7 @@ SCRIPTS = {
     "next_window": "export_review_site.py",
     "learn": "learn_from_feedback.py",
     "move": "move_to_album.py",
+    "crop": "crop_bars.py",
     "captions": "add_captions.py",
     "wallpaper": "find_wallpaper.py",
     "twitter": "twitter_curator.py",
@@ -458,6 +461,7 @@ COLLECT: dict[str, Callable[[dict], list[str]]] = {
     "next_window": collect_next_window,
     "learn": collect_learn,
     "move": collect_move,
+    "crop": lambda state: [],
     "captions": collect_captions,
     "wallpaper": collect_wallpaper,
     "twitter": collect_twitter,

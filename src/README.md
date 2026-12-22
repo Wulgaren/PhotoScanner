@@ -289,6 +289,14 @@ python src/add_captions.py --album "Non-added photos"
 
 `--dry-run` writes nothing: no Photos captions, no map update. A username with disagreeing library captions is left unmapped and printed.
 
+## Crop bars
+
+Select photos in the Photos app, then run this. It finds black, white or blurred bars, shows each crop in the browser, and saves the ones you leave ticked as Photos edits (undo with Image → Revert to Original). Videos, Live Photos and photos without a clear edge are listed and left alone. The first run asks for Photos access.
+
+```bash
+python src/crop_bars.py
+```
+
 ## Find wallpaper
 
 Finds the current desktop wallpaper, or a screenshot of it, in Apple Photos. Uses the same venv (Pillow is already in `requirements.txt`). First live capture needs Screen Recording for the terminal.
