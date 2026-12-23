@@ -37,11 +37,11 @@ COMMON_HELP = {
     "captions": "Fill empty captions in a smart album from learned usernames.",
     "wallpaper": "Find the current desktop wallpaper, or a screenshot, in Photos.",
     "twitter": "Curate Twitter/X images from Discord (TweetShift) with the same model.",
-    "summarize": "Write announcements_summary.txt via Command Code (DeepSeek V4.1 Flash).",
+    "summarize": "Write announcements_summary.txt via OpenCode (Claude Haiku).",
     "finetune": "Advanced: fine-tune the CLIP backbone itself on your photos.",
 }
 
-MENU_ORDER = ("train", "scan", "review", "next_window", "learn", "move", "crop", "captions", "wallpaper", "twitter", "summarize", "finetune")
+MENU_ORDER = ("next_window", "learn", "move", "crop", "summarize", "captions", "wallpaper", "twitter", "finetune", "train", "scan", "review")
 MENU_LABELS = {
     "train": "Train",
     "scan": "Scan",
@@ -430,12 +430,12 @@ def collect_summarize(state: dict) -> list[str]:
         extra.append("--dry-run")
     if more_options():
         path = ask_optional_path("announcements.txt path", last(state, "summarize", "path", None))
-        cmd = ask_optional_path("cmd binary", last(state, "summarize", "cmd", None))
-        args.update(path=path, cmd=cmd)
+        opencode = ask_optional_path("opencode binary", last(state, "summarize", "opencode", None))
+        args.update(path=path, opencode=opencode)
         if path:
             extra += ["--path", path]
-        if cmd:
-            extra += ["--cmd", cmd]
+        if opencode:
+            extra += ["--opencode", opencode]
     put(state, "summarize", **args)
     return extra
 

@@ -330,13 +330,13 @@ Images go to `~/Pictures/TwitterImages/` (`all/`, `videos/`, `curated/`, `announ
 
 ## Summarize announcements
 
-Uses the Command Code CLI (`cmd` on PATH, or `PHOTOSCANNER_CMD`) on model `deepseek/deepseek-v4.1-flash`. Requires `cmd login`.
+Uses the OpenCode CLI (`opencode` on PATH) on model `claude-agent/haiku` via `opencode run`.
 
 ```bash
 python src/summarize_announcements.py
 python src/summarize_announcements.py --path /path/to/announcements.txt
 python src/summarize_announcements.py --dry-run
-python src/summarize_announcements.py --cmd /path/to/cmd
+python src/summarize_announcements.py --opencode /path/to/opencode
 ```
 
 Also runs when the Twitter bot exits.
