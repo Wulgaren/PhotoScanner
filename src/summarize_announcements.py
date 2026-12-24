@@ -38,7 +38,10 @@ Keep only:
 
 Drop everything else: TV/livestream, season's greetings, merch calendars,
 concept-photo schedules, tracklists, fan sentiment, TikToks, slogans, sources.
+
+If nothing qualifies, reply with exactly NONE. Never leave the reply empty.
 """
+NOTHING_RELEVANT = "No relevant announcements\n"
 
 
 def default_opencode() -> Path | None:
@@ -59,7 +62,7 @@ def load_announcements_path() -> Path | None:
 def build_prompt(raw: str) -> str:
     return (
         f"{DIGEST_RULES}\n"
-        "Summarize the announcements below. Output only the digest bullets.\n\n"
+        "Summarize the announcements below. Output only the digest bullets, or NONE.\n\n"
         f"{raw.strip()}\n"
     )
 
@@ -104,6 +107,8 @@ def run_opencode_digest(raw: str, *, opencode: Path) -> str:
     body = (proc.stdout or "").strip()
     if not body:
         raise RuntimeError("opencode returned empty digest")
+    if body.strip("-. ").upper() == "NONE":
+        return NOTHING_RELEVANT
     return normalize_digest(body)
 
 
