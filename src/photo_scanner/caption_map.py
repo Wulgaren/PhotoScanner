@@ -19,8 +19,8 @@ _GENERIC = frozenset({"img", "image", "dsc", "dscn", "photo", "pxl", "screenshot
 
 
 _HANDLE = r"[A-Za-z0-9_][A-Za-z0-9_.]*?"
-# optional post/status id between handle and date: -123, _-123, -123_1
-_ID_BEFORE_DATE = r"(?:[_-]-?\d+(?:_\d+)?)?"
+# optional post/status id between handle and date: -123, _-123, -123_1, -123_456_1
+_ID_BEFORE_DATE = r"(?:[_-]-?\d+(?:_\d+)*)?"
 
 
 def _is_media_token(token: str) -> bool:
@@ -297,6 +297,10 @@ if __name__ == "__main__":
         "02-example_album_official-1234567890123456789_2-20260911_111504.jpg"
     ) == "example_album_official"
     assert extract_username("04-_example_1-1234567890123456789_4-20260910_220844.jpg") == "_example_1"
+    assert (
+        extract_username("samplefive-1234567890123456789_12345678901_3-20261224_150404.jpg")
+        == "samplefive"
+    )
     assert extract_username("examplemagazine-1234567890-20260911_090009.mp4") == "examplemagazine"
     assert extract_username("samplefusion_bXbXb_bXbXbXb_7.jpg") == "samplefusion"
     assert extract_username("demoaccount__bXbXbXbXbXbXbXbX.mp4") == "demoaccount"
