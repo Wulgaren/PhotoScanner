@@ -37,7 +37,7 @@ COMMON_HELP = {
     "captions": "Fill empty captions in a smart album from learned usernames.",
     "wallpaper": "Find the current desktop wallpaper, or a screenshot, in Photos.",
     "twitter": "Curate Twitter/X images from Discord (TweetShift) with the same model.",
-    "summarize": "Write announcements_summary.txt via OpenCode (Claude Haiku).",
+    "summarize": "Write announcements_summary.txt via OpenCode (DeepSeek on Command Code).",
     "finetune": "Advanced: fine-tune the CLIP backbone itself on your photos.",
 }
 

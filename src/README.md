@@ -330,7 +330,7 @@ Images go to `~/Pictures/TwitterImages/` (`all/`, `videos/`, `curated/`, `announ
 
 ## Summarize announcements
 
-Uses the OpenCode CLI (`opencode` on PATH) on model `claude-agent/haiku` via `opencode run`.
+Uses the OpenCode CLI (`opencode` on PATH) on model `commandcode/deepseek/deepseek-v4.1-flash` via `opencode run`.
 
 ```bash
 python src/summarize_announcements.py

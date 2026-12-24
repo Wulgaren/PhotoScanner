@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Write announcements_summary.txt from announcements.txt via OpenCode headless
-(`opencode run -m claude-agent/haiku`).
+(`opencode run -m commandcode/deepseek/deepseek-v4.1-flash`).
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from pathlib import Path
 from photo_scanner.paths import CONFIG_PATH
 
 SUMMARY_NAME = "announcements_summary.txt"
-MODEL = "claude-agent/haiku"
+MODEL = "commandcode/deepseek/deepseek-v4.1-flash"
 
 DIGEST_RULES = """\
 You write a short announcement digest as flat plaintext bullets.
